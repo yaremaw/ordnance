@@ -1,0 +1,12 @@
+# Godot 4+ specific ignores
+.godot/
+/android/
+
+# Python
+__pycache__/
+
+# Stay on this computer: finished videos, old pictures, own saves
+/video/
+/videos/*.mp4
+/screenshots/
+/save_backups/

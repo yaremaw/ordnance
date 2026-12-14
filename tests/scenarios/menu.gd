@@ -1,0 +1,30 @@
+extends "res://tests/scenarios/player.gd"
+func run(tree: SceneTree) -> void:
+	t = tree
+	t.change_scene_to_file("res://scenes/menu.tscn")
+	await t.wait(6)
+	await t.shot("menu")
+	var m := t.current_scene
+	m._show_new()
+	await t.wait(0.5)
+	await t.shot("menu_new")
+	m._show_sandbox()
+	await t.wait(0.5)
+	await t.shot("menu_sandbox")
+	await button("Ready factory", m)
+	await enter(tree)
+	s = Game.sim
+	assert(s.sandbox)
+	await button("Fill all stocks")
+	await t.wait(1.0)
+	await t.shot("sandbox")
+	await key(KEY_1)
+	await t.wait(0.5)
+	await t.shot("sandbox_build")
+	await key(KEY_8)
+	await t.wait(0.5)
+	await button("Improve")
+	await t.wait(0.5)
+	print("cert ", s.models.rifle)
+	await t.shot("sandbox_designs")
+	print("saved ", Game.save_game(), " ", Game.save_info())

@@ -1,0 +1,26 @@
+
+	{ // limbs of a person, see _figure() in tools/blender/vehicles.py
+		float limb = floor(part + 0.1);
+		float t = TIME * 5.2 + INSTANCE_CUSTOM.x * 6.0;
+		float walk = INSTANCE_CUSTOM.y;
+		float work = INSTANCE_CUSTOM.z;
+		float side = mod(limb, 2.0) < 0.5 ? 1.0 : -1.0;
+		float sway = sin(t) * side;
+		if (limb > 0.5 && limb < 4.5) {
+			float knee = limb > 2.5 ? max(0.0, sin(t - 1.2) * side) * 0.9 * walk : 0.0;
+			vec2 p = VERTEX.yz - vec2(0.47, 0.0);
+			p = mat2(vec2(cos(knee), -sin(knee)), vec2(sin(knee), cos(knee))) * p + vec2(0.47, 0.0);
+			float a = sway * 0.5 * walk;
+			p -= vec2(0.88, 0.0);
+			VERTEX.yz = mat2(vec2(cos(a), sin(a)), vec2(-sin(a), cos(a))) * p + vec2(0.88, 0.0);
+		} else if (limb > 4.5 && limb < 8.5) {
+			float busy = sin(t * 0.7 + side) * 0.16 + sin(t * 0.23 + side * 2.0) * 0.12;
+			float elbow = limb > 6.5 ? walk * 0.5 + work * (0.75 + busy) : 0.0;
+			vec2 p = VERTEX.yz - vec2(1.13, 0.0);
+			p = mat2(vec2(cos(elbow), sin(elbow)), vec2(-sin(elbow), cos(elbow))) * p + vec2(1.13, 0.0);
+			float a = -sway * 0.45 * walk + work * (0.5 + busy * 0.6);
+			p -= vec2(1.4, 0.0);
+			VERTEX.yz = mat2(vec2(cos(a), sin(a)), vec2(-sin(a), cos(a))) * p + vec2(1.4, 0.0);
+		}
+		VERTEX.y += abs(cos(t)) * 0.035 * walk;
+	}
