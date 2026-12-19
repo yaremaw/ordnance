@@ -8,7 +8,7 @@ var _c := PackedColorArray()
 
 func _tri(a: Vector2, b: Vector2, c: Vector2, col: Color, y: float) -> void:
 	for p: Vector2 in [a, b, c]:
-		_v.append(Vector3(p.x, y, p.y))
+		_v.append(Vector3(p.x, y + 0.14, p.y))   # over the kerbs
 		_c.append(col.srgb_to_linear())
 
 

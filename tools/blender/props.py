@@ -21,8 +21,8 @@ def item_steel():
     m.tube((-0.42, 0, 0.55), (0.42, 0, 0.55), 0.55, "steell", seg=24)
     for s in (-1, 1):
         for r in (0.5, 0.42, 0.34):
-            m.tube((s * 0.42, 0, 0.55), (s * (0.42 + (0.55 - r) * 0.06), 0, 0.55), r, "steel" if r != 0.42 else "steell", seg=20)
-        m.tube((s * 0.42, 0, 0.55), (s * 0.44, 0, 0.55), 0.22, "black", seg=14).tube((s * 0.2 - 0.03, 0, 0.55), (s * 0.2 + 0.03, 0, 0.55), 0.556, "framed", seg=24)
+            m.tube((s * 0.42, 0, 0.55), (s * (0.42 + (0.55 - r) * 0.2), 0, 0.55), r, "steel" if r != 0.42 else "steell", seg=20)
+        m.tube((s * 0.42, 0, 0.55), (s * 0.475, 0, 0.55), 0.22, "black", seg=14).tube((s * 0.2 - 0.03, 0, 0.55), (s * 0.2 + 0.03, 0, 0.55), 0.556, "framed", seg=24)
     return m
 
 
@@ -89,6 +89,139 @@ def item_mould():
     m.box(0, 0, 0.66, 1.3, 1.1, 0.02, "dirt")
     for x, y, r in ((-0.35, 0, 0.13), (0.4, 0.25, 0.08), (0.35, -0.3, 0.08)):
         m.cyl(x, y, 0.66, r, 0.05, "orange", seg=12, mat="hot")
+    return m
+
+
+# --------------------------------------------------- goods half finished, on the lines inside the halls --
+def _tray(name, c="framed", l=1.2, w=0.9):
+    m = Model(name)
+    m.box(0, 0, 0, l, w, 0.06, c)
+    for s in (-1, 1):
+        m.box(0, s * (w / 2 - 0.02), 0.06, l, 0.04, 0.08, c).box(s * (l / 2 - 0.02), 0, 0.06, 0.04, w - 0.08, 0.08, c)
+    return m
+
+
+@model
+def wip_billet():
+    """Bars cut to length."""
+    m = _tray("wip_billet")
+    for r in range(2):
+        for i in range(5 - r):
+            y = -0.3 + i * 0.15 + r * 0.075
+            m.tube((-0.5, y, 0.14 + r * 0.13), (0.5, y, 0.14 + r * 0.13), 0.072, "steel", seg=10)
+    return m
+
+
+@model
+def wip_turned():
+    """Shafts and gears, turned but not washed."""
+    m = _tray("wip_turned")
+    for i in range(3):
+        y = -0.28 + i * 0.28
+        m.tube((-0.5, y, 0.17), (0.0, y, 0.17), 0.06, "steell", seg=10).tube((-0.38, y, 0.17), (-0.2, y, 0.17), 0.1, "steell", seg=12)
+        for k in range(2):
+            m.cyl(0.18 + k * 0.26, y, 0.06, 0.11, 0.1, "steell", seg=12).cyl(0.18 + k * 0.26, y, 0.16, 0.05, 0.06, "steel", seg=8)
+    return m
+
+
+@model
+def wip_rifle():
+    """Barrels with receivers, the wood is still missing."""
+    m = _tray("wip_rifle", "woodd", 1.3, 0.9)
+    for i in range(5):
+        y = -0.32 + i * 0.16
+        m.tube((-0.1, y, 0.16), (0.58, y, 0.16), 0.022, "steel", seg=6).box(-0.28, y, 0.11, 0.42, 0.05, 0.1, "black").box(-0.2, y, 0.06, 0.05, 0.04, 0.06, "black")
+    return m
+
+
+@model
+def wip_case():
+    """Empty cartridge cases."""
+    m = _tray("wip_case", "rollerb", 1.0, 0.8)
+    for i in range(7):
+        for j in range(5):
+            m.cyl(-0.39 + i * 0.13, -0.28 + j * 0.14, 0.06, 0.04, 0.2, "brass", 0.032, seg=6)
+    return m
+
+
+@model
+def wip_grenade():
+    """Empty grenade bodies."""
+    m = _tray("wip_grenade", "rollerb", 1.0, 0.8)
+    for i in range(4):
+        for j in range(3):
+            m.ball(-0.33 + i * 0.22, -0.24 + j * 0.24, 0.17, 0.09, "steel", 8, 6, 1.2)
+    return m
+
+
+@model
+def wip_shell():
+    """Shell bodies, not filled and not painted."""
+    m = _tray("wip_shell", "framed", 1.0, 1.0)
+    for i in range(3):
+        for j in range(3):
+            x, y = -0.32 + i * 0.32, -0.32 + j * 0.32
+            m.cyl(x, y, 0.06, 0.13, 0.55, "steel", seg=12).cyl(x, y, 0.61, 0.13, 0.28, "steel", 0.06, seg=12)
+    return m
+
+
+@model
+def wip_block():
+    """Bare cylinder block."""
+    m = Model("wip_block")
+    m.cbox(0, 0, 0, 1.1, 0.55, 0.5, "grey", 0.05)
+    for s in (-1, 1):
+        m.hull([(x, s * y, z) for x in (-0.5, 0.5) for y, z in ((0.05, 0.45), (0.32, 0.4), (0.2, 0.8), (0.46, 0.68))], "steell", bev=0.02)
+        for i in range(4):
+            m.cyl(-0.36 + i * 0.24, s * 0.33, 0.72, 0.08, 0.04, "black", seg=10)
+    return m
+
+
+@model
+def wip_cast():
+    """Raw casting out of the sand, still warm."""
+    m = Model("wip_cast")
+    m.tube((-0.55, 0.12, 0.36), (0.1, 0.12, 0.36), 0.38, "rust", seg=14).tube((0.1, 0.12, 0.36), (0.55, 0.12, 0.36), 0.38, "rust", 0.24, 14)
+    m.cbox(0, -0.4, 0, 1.0, 0.32, 0.44, "rust", 0.04).cyl(0.1, 0.12, 0.7, 0.08, 0.22, "rust", seg=8).cyl(-0.3, 0.12, 0.7, 0.06, 0.16, "rust", seg=8)
+    return m
+
+
+@model
+def wip_flask():
+    """Empty sand mould, closed, before the pour."""
+    m = Model("wip_flask")
+    m.box(0, 0, 0, 1.5, 1.3, 0.34, "rust").box(0, 0, 0.36, 1.5, 1.3, 0.3, "rust").box(0, 0, 0.32, 1.6, 1.4, 0.05, "steel").box(0, 0, 0.66, 1.3, 1.1, 0.02, "dirt")
+    for x, y, r in ((-0.35, 0, 0.13), (0.4, 0.25, 0.08), (0.35, -0.3, 0.08)):
+        m.cyl(x, y, 0.675, r, 0.01, "black", seg=12)
+    return m
+
+
+@model
+def wip_pulp():
+    """Drums with wet explosive."""
+    m = _tray("wip_pulp", "rollerb", 1.1, 0.9)
+    for x in (-0.27, 0.27):
+        m.cyl(x, 0, 0.06, 0.24, 0.5, "steell", seg=16).cyl(x, 0, 0.55, 0.21, 0.02, "cream", seg=16)
+    return m
+
+
+@model
+def hull_block():
+    """Section of a ship's hull, hangs on the dock crane."""
+    m = Model("hull_block", ao_ground=False)
+    m.hull([(a, b, z) for a, b, z in ((-3.0, -1.2, 0.0), (3.0, -1.2, 0.0), (-3.0, 1.2, 0.0), (3.0, 1.2, 0.0), (-3.0, -2.6, 2.4), (3.0, -2.6, 2.4), (-3.0, 2.6, 2.4), (3.0, 2.6, 2.4))], "hullred")
+    for s_ in (-1, 1):
+        m.box(0, s_ * 2.55, 2.4, 6.0, 0.12, 0.9, "navy")
+        for k in range(5):
+            m.box(-2.8 + k * 1.4, s_ * 2.4, 2.4, 0.08, 0.2, 0.9, "rust")
+    return m.box(0, 0, 2.4, 5.9, 5.0, 0.04, "deck")
+
+
+@model
+def hull_open():
+    """Dark opening in the deck of a vehicle until its turret is on."""
+    m = Model("hull_open", ao_ground=False)
+    m.cyl(0, 0, 0, 1.0, 0.03, "steel", seg=24).cyl(0, 0, 0.03, 0.88, 0.006, "black", seg=24)
     return m
 
 
@@ -236,132 +369,50 @@ def shell():
     return m
 
 
-# ================================================================ vegetation ==
-ATLAS = {"leaf": (0, 0), "pine": (1, 0), "bush": (0, 1), "grass": (1, 1)}
-
-
-def card(m, p, n, up, w, h, tile, shade, centre, sway=1.0, spread=1.0, flip=False):
-    """Foliage card at p facing n. Shading normals point away from the crown centre, so the crown reads as a round volume."""
-    p, n, up = Vector(p), Vector(n).normalized(), Vector(up)
-    r = up.cross(n).normalized()
-    u = n.cross(r)
-    tx, ty = ATLAS[tile]
-    e = 0.004
-    u0, u1, v0, v1 = tx / 2 + e, tx / 2 + 0.5 - e, 1 - (ty / 2 + 0.5 - e), 1 - (ty / 2 + e)
-    if flip:
-        u0, u1 = u1, u0
-    c = [p - r * w / 2 - u * h / 2, p + r * w / 2 - u * h / 2, p + r * w / 2 + u * h / 2, p - r * w / 2 + u * h / 2]
-    nn = [((q - Vector(centre)).normalized() * spread + n * (1 - spread) + Vector((0, 0, 0.35))).normalized() for q in c]
-    g = "%02x" % max(0, min(255, int(shade * 255)))
-    old = m.seed
-    m.seed = m.rnd.random()
-    k = len(m.cur.bm.faces)
-    m._face(c, g * 3, "leaf", nrm=nn, uv=[(u0, v0), (u1, v0), (u1, v1), (u0, v1)])
-    m.cur.bm.faces.ensure_lookup_table()
-    for lp in m.cur.bm.faces[k].loops:
-        lp[m.cur.uv2].uv = (sway, m.seed)
-    m.seed = old
-
-
-def _broad(name, h, crown, spread, cards, seed, far=False):
-    """Broadleaf tree: forked trunk and a crown of clumps."""
-    def f():
-        m = Model(name, ao=not far)
-        r = m.rnd
-        r.seed(seed)
-        cen = Vector((0, 0, h - crown * 0.95))
-        fork = h * 0.3
-        if not far:
-            m.cyl(0, 0, -0.2, 0.3, 0.5, "trunk", 0.2, seg=9, layer="wood").cyl(0, 0, 0.3, 0.2, fork - 0.3, "trunk", 0.15, seg=9, layer="wood")
-        else:
-            m.cyl(0, 0, -0.2, 0.22, fork + 1, "trunk", 0.14, seg=5, layer="wood")
-        clumps = []
-        for i in range(4 if far else 9):
-            a = i * 2.4 + r.uniform(-0.3, 0.3)
-            z = -0.55 + 1.35 * (i / (3 if far else 8))
-            q = math.sqrt(max(0.05, 1 - min(1, abs(z)) ** 2)) * r.uniform(0.5, 0.75)
-            clumps.append(cen + Vector((math.cos(a) * q * spread, math.sin(a) * q * spread, z * crown * 0.75)))
-        if not far:
-            for c in clumps[:7]:
-                mid = Vector((c.x * 0.4, c.y * 0.4, fork + (c.z - fork) * 0.55))
-                m.tube((0, 0, fork - 0.1), mid, 0.1, "trunk", 0.065, 6, caps=False, layer="wood").tube(mid, c, 0.065, "trunk", 0.025, 5, caps=False, layer="wood")
-        per = max(1, cards // len(clumps))
-        for c in clumps:
-            cr = crown * r.uniform(0.5, 0.66)
-            for k in range(per):
-                d = Vector((r.gauss(0, 1), r.gauss(0, 1), r.gauss(0.15, 0.8))).normalized()
-                p = c + d * cr * r.uniform(0.35, 0.8)
-                n = (d + Vector((r.uniform(-0.6, 0.6), r.uniform(-0.6, 0.6), r.uniform(-0.2, 0.7)))).normalized()
-                depth = min(1, (p - cen).length / crown)
-                low = min(1, max(0, (p.z - (cen.z - crown)) / (2 * crown)))
-                s = cr * (2.1 if far else 1.5) * r.uniform(0.8, 1.15)
-                card(m, p, n, (r.uniform(-0.5, 0.5), r.uniform(-0.5, 0.5), 1), s, s, "leaf", 0.5 + 0.28 * depth + 0.22 * low, cen, 0.6 + 0.4 * low, 0.8, r.random() < 0.5)
-        return m
-    REG[name] = f
-
-
-def _pine(name, h, rad, tiers, per, seed, far=False):
-    """Conifer: straight trunk, whorls of drooping boughs."""
-    def f():
-        m = Model(name, ao=not far)
-        r = m.rnd
-        r.seed(seed)
-        m.cyl(0, 0, -0.2, 0.2, h * 0.9, "trunk", 0.03, seg=4 if far else 8, layer="wood")
-        if far:  # dark heart, otherwise the sky shows between the few boughs
-            m.cyl(0, 0, h * 0.1, rad * 0.66, h * 0.78, "25331f", 0.08, seg=6, layer="canvas")
-        for i in range(tiers):
-            t = i / (tiers - 1)
-            z = h * (0.14 + 0.78 * t)
-            l = rad * (1 - t) ** 0.8 + 0.35
-            n = max(3, round(per * (1 - 0.45 * t)))
-            for k in range(n):
-                a = 2 * math.pi * (k + 0.5 * (i % 2) + r.uniform(-0.2, 0.2)) / n
-                ll = l * r.uniform(0.82, 1.12)
-                droop = 0.32 + 0.25 * (1 - t) - 0.5 * t * t
-                out = Vector((math.cos(a), math.sin(a), -droop)).normalized()
-                side = Vector((-math.sin(a), math.cos(a), 0))
-                nrm = out.cross(side)
-                nrm = nrm if nrm.z > 0 else -nrm
-                roll = r.uniform(-0.35, 0.35)
-                nrm = (nrm * math.cos(roll) + side * math.sin(roll)).normalized()
-                p = Vector((0, 0, z)) + out * ll * 0.52
-                card(m, p, nrm, out, ll * 0.95, ll * 1.1, "pine", 0.58 + 0.3 * t + r.uniform(-0.05, 0.08), (0, 0, z - l * 0.6), 0.3 + 0.5 * t, 0.85)
-        for a in (0.3, 1.87):
-            card(m, (0, 0, h * 0.93), (math.cos(a), math.sin(a), 0), (0, 0, 1), rad * 0.5, h * 0.2, "pine", 0.95, (0, 0, h * 0.8), 0.8, 0.8)
-        return m
-    REG[name] = f
-
-
-_broad("tree_leaf", 7.0, 2.5, 2.1, 72, 5)
-_broad("tree_leaf2", 9.0, 2.9, 1.9, 81, 12)
-_broad("tree_leaf_far", 7.6, 2.6, 2.2, 16, 5, True)
-_pine("tree_pine", 8.5, 2.1, 11, 8, 3)
-_pine("tree_pine2", 10.5, 2.3, 13, 8, 8)
-_pine("tree_pine_far", 9.0, 2.5, 5, 4, 3, True)
+# =============================================================== land ==
+@model
+def works_fence():
+    """Three metres of the concrete fence around the works: ribbed panel between posts. The wall runs along x."""
+    m = Model("works_fence", ao=False)
+    m.box(0, 0, -0.6, 2.86, 0.1, 2.75, "conc", step=9)
+    for z in (0.35, 1.05, 1.75):
+        m.box(0, 0, z, 2.86, 0.17, 0.12, "concl", step=9)
+    return m.box(1.5, 0, -0.6, 0.2, 0.24, 2.95, "concd", step=9)
 
 
 @model
-def bush():
-    m = Model("bush", ao=False)
-    r = m.rnd
-    for i in range(16):
-        d = Vector((r.gauss(0, 1), r.gauss(0, 1), abs(r.gauss(0.3, 0.6)))).normalized()
-        p = Vector((d.x * 0.6, d.y * 0.55, 0.28 + d.z * 0.5))
-        s = r.uniform(0.85, 1.25)
-        card(m, p, d + Vector((0, 0, 0.25)), (r.uniform(-0.6, 0.6), r.uniform(-0.6, 0.6), 1), s, s, "bush", 0.62 + 0.3 * d.z + r.uniform(-0.05, 0.08), (0, 0, 0.1), 0.3 + 0.4 * d.z, 0.75, r.random() < 0.5)
-    return m
-
-
-@model
-def grass_tuft():
-    m = Model("grass_tuft", ao=False)
-    for k in range(4):  # blades lean outwards, so the tuft also reads from above
-        a = k * math.pi / 2 + 0.3 * (k % 2)
-        out, lean = Vector((math.cos(a), math.sin(a), 0)), 0.75
-        up = (out * math.sin(lean) + Vector((0, 0, math.cos(lean)))).normalized()
-        n = (Vector((0, 0, 1)) * math.sin(lean) - out * math.cos(lean)).normalized()
-        card(m, out * 0.05 + up * 0.36, n, up, 0.95, 0.75, "grass", 0.85, (0, 0, -4), 0.7, 1.0, k % 2 == 1)
-    return m
+def works_gate():
+    """Entrance of the works: timber portal with a board over the road, guard hut and a barrier that stands open. The road runs along X."""
+    m = Model("works_gate")
+    for s in (-1, 1):
+        m.box(0, s * 5.3, 0, 0.7, 0.7, 0.45, "concd")
+        for x in (-0.17, 0.17):
+            m.box(x, s * 5.3, 0.3, 0.2, 0.3, 6.3, "woodd")
+        m.tube((0, s * 5.3, 4.9), (0, s * 3.9, 6.15), 0.09, "woodd", seg=6, smooth=False)
+        for k in range(3):  # a stretch of fence on both sides
+            y = s * (5.8 + k * 3.0)
+            m.box(0.0, y + s * 3.0, 0, 0.16, 0.16, 2.1, "woodd")
+            for z in (0.5, 1.15, 1.75):
+                m.box(0.05, y + s * 1.5, z, 0.06, 2.95, 0.17, "wood")
+    m.box(0, 0, 6.1, 0.3, 11.8, 0.34, "woodd", bottom=True)
+    m.box(0, 0, 6.5, 0.14, 7.6, 1.15, "woodd", bottom=True).box(0, 0, 7.65, 0.5, 8.0, 0.1, "roof", bottom=True)
+    for out in (-1, 1):
+        text(m, "ORDNANCE WORKS", "y", out * 0.08, out, 0, 6.85, 0.46, "cream")
+    # hut beside the road, its window looks at those who come
+    x0, y0 = 3.2, 7.4
+    m.box(x0, y0, 0, 3.0, 2.9, 0.2, "concd").box(x0, y0, 0.2, 2.6, 2.4, 2.35, "wood").gable(x0, y0, 2.55, 2.6, 2.4, 0.85, "roof", "wood", over=0.4)
+    m.windows("y", x0 - 1.3, y0 - 0.8, y0 + 0.8, 1.15, 0.95, 1, out=-1).windows("x", y0 - 1.2, x0 - 1.0, x0 + 0.1, 1.15, 0.95, 1, out=-1)
+    m.door("x", y0 - 1.2, x0 + 0.75, 0.85, 1.95, "dark", out=-1, z=0.2)
+    m.cyl(x0 + 0.8, y0 + 0.5, 3.0, 0.1, 1.15, "steel", seg=8)
+    # barrier, open
+    m.box(1.0, 4.6, 0, 0.4, 0.4, 1.1, "warn").box(1.0, 5.05, 0.55, 0.3, 0.6, 0.4, "concd")
+    for k in range(8):
+        a, b = k * 0.85, k * 0.85 + 0.85
+        m.tube((1.0, 4.6 - a * 0.2, 1.0 + a * 0.98), (1.0, 4.6 - b * 0.2, 1.0 + b * 0.98), 0.055, "warn" if k % 2 else "cream", seg=8)
+    # logs beside the road, and a lamp at the hut
+    for k, (y, z) in enumerate(((-7.0, 0.2), (-7.42, 0.2), (-7.2, 0.56))):
+        m.tube((1.4, y, z), (5.0, y - 0.05, z), 0.2, "woodd", seg=8)
+    return m.lamp("y", x0 - 1.3, -1, y0, 2.35)
 
 
 @model

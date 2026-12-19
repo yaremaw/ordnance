@@ -10,7 +10,7 @@ func run(tree: SceneTree) -> void:
 	load_demo()
 	await enter(tree)
 	cam(Vector2(-40, 0), 300)
-	print("quality ", Settings.v.quality, ", 3D resolution ", Settings.RESOLUTIONS[Settings.v.resolution], ", smooth edges ", Settings.v.antialiasing)
+	print("quality ", Settings.v.quality, ", 3D resolution ", "auto" if Settings.v.resolution == Screen3D.AUTO else Settings.RESOLUTIONS[Settings.v.resolution], ", smooth edges ", Settings.v.antialiasing)
 	Engine.max_fps = 0
 	for mode in [DisplayServer.WINDOW_MODE_WINDOWED]:   # full screen would disturb whoever uses the computer
 		DisplayServer.window_set_mode(mode)

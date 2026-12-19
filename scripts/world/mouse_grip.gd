@@ -22,8 +22,11 @@ class Cursor extends RefCounted:
 
 static var cursor := Cursor.new()
 
-## A worn mouse button lets go for 30 to 130 ms while it is held. Only after this many ms it counts as released.
-const SLACK := 200
+## A worn mouse button lets go while it is held, mostly for 20 to 100 ms. Only after this many ms it counts as released.
+## By the trace of 2026-12-19 it also lets go for 300 to 430 ms a few times a minute, and after a real release it closes
+## again by itself for about 100 ms: a wait long enough for the first kept the view turning and the cursor hidden for up
+## to a second after letting go. The user wants letting go to be quick; a long slip now stops the turn for a moment.
+const SLACK := 150
 static var worn := false   ## this mouse has done it
 
 var at := Vector2i.ZERO        ## screen point that was clicked

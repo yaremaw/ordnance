@@ -1,16 +1,17 @@
 class_name Chassis
 extends Node
 ## The open inside of the bare tank: turns engine, gearbox, steering drums and final drives, tilts the swing arms
-## and puts a hull around it: the body of the T-55, a see-through box, or none. Model: tools/blender/chassis.py.
+## and puts a hull around it: the body of the T-72, a see-through box, or none. Model: tools/blender/chassis.py.
 ##
 ## Everything from the gearbox to the sprockets turns with the true ratio of its teeth, so the gears stay in mesh.
 ## The engine side is slowed down by the ratio the physics have on top of that; nobody could follow 2000 turns.
 
 ## teeth on the shaft from the clutch and on the main shaft; the gear in the model, and the sleeve that couples it
-const PAIRS := {-1: ["r", 8, 35, 0, -1.0], 1: ["1", 9, 47, 0, 1.0], 2: ["2", 14, 42, 1, -1.0], 3: ["3", 18, 38, 1, 1.0], 4: ["4", 23, 33, 2, -1.0], 5: ["5", 28, 28, 2, 1.0]}
+const PAIRS := {-1: ["r", 8, 35, 0, -1.0], 1: ["1", 8, 48, 0, 1.0], 2: ["2", 13, 43, 1, -1.0], 3: ["3", 16, 40, 1, 1.0], 4: ["4", 18, 38, 2, -1.0], 5: ["5", 23, 33, 2, 1.0],
+	6: ["6", 27, 29, 3, -1.0], 7: ["7", 32, 24, 3, 1.0]}
 const BACK := 12           ## teeth of the gear that turns the movement round
 const FINAL := 45.0 / 27.0
-const SLIDE := 0.037
+const SLIDE := 0.030
 const ARM := 0.30
 enum {BODY, GLASS, OPEN}
 
@@ -22,7 +23,7 @@ var _crank := 0.0
 var _in := 0.0             ## shaft from the clutch
 var _in_speed := 0.0
 var _out := 0.0            ## main shaft
-var _engine := 1.0         ## crankshaft speed in the model for one turn a minute
+var _engine := {}          ## crankshaft speed in the model for one turn a minute, in every gear
 var _glass: Node3D
 var look := GLASS          ## which hull is on
 
@@ -38,12 +39,11 @@ func _ready() -> void:
 		(n as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		if not tank.shell.is_ancestor_of(n):
 			_parts[String(n.name)] = n
-	for i in 3:
+	for i in 4:
 		_sleeves.append([_parts["sleeve_%d" % i], _parts["sleeve_%d" % i].position.x])
-	var pair: Array = PAIRS[1]
-	var model: float = FINAL * pair[2] / pair[1]
-	var real: float = tank.t.gears[0] * float(tank.t.final)
-	_engine = TAU / 60.0 * model / real * float(tank.t.drive_r) / 0.305
+	for g: int in PAIRS:   # two gears side by side cannot have quite the ratio of the planetary boxes
+		var model: float = FINAL * PAIRS[g][2] / PAIRS[g][1]
+		_engine[g] = TAU / 60.0 * model / tank._ratio(g)
 	for i in 2:
 		_old[i] = tank.sprocket_angle(i)
 	_make_hull()
@@ -67,7 +67,7 @@ func _process(dt: float) -> void:
 		_in_speed = turned / dt * ratio
 		_in += turned * ratio
 	# the crankshaft runs ahead while the clutch slips
-	var own := -tank.rpm * _engine
+	var own := -tank.rpm * float(_engine[tank.gear])
 	var slip := clampf((absf(own - _in_speed) / absf(own) - 0.12) * 8.0, 0.0, 1.0)
 	_crank += lerpf(_in_speed, own, slip) * dt
 	_turn("crank", _crank)
@@ -80,7 +80,7 @@ func _process(dt: float) -> void:
 		_turn("in_" + p[0], _in)
 		_turn("out_" + p[0], _in * p[1] / p[2] * (-1.0 if g > 0 else 1.0))
 	_turn("back", -_in * PAIRS[-1][1] / BACK)
-	for i in 3:
+	for i in 4:
 		var n: Node3D = _sleeves[i][0]
 		var to: float = _sleeves[i][1]
 		if tank._shift_t <= 0.0 and pair[3] == i:
@@ -123,14 +123,14 @@ func _make_hull() -> void:
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var edges := SurfaceTool.new()
 	edges.begin(Mesh.PRIMITIVE_LINES)
-	for s: float in [-1.03, 1.03]:
+	for s: float in [-1.07, 1.07]:
 		for i in n:
-			var a := Vector3(s, side[i].y, side[i].x)
-			var b := Vector3(s, side[(i + 1) % n].y, side[(i + 1) % n].x)
+			var a := Vector3(s, side[i][1], side[i][0])
+			var b := Vector3(s, side[(i + 1) % n][1], side[(i + 1) % n][0])
 			edges.add_vertex(a)
 			edges.add_vertex(b)
 			if i > 0 and i < n - 1:
-				for p: Vector3 in [Vector3(s, side[0].y, side[0].x), a, b]:
+				for p: Vector3 in [Vector3(s, side[0][1], side[0][0]), a, b]:
 					st.add_vertex(p)
 			if s > 0.0:
 				var c := Vector3(-s, a.y, a.z)

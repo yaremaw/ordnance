@@ -16,7 +16,7 @@ func add(line: PackedVector2Array, from: float, to: float, y: float, col: Color,
 
 
 ## Extrudes a cross section [(offset, height), ...], listed from left to right.
-func profile(line: PackedVector2Array, section: Array, col: Color, layer: int, paint := false) -> void:
+func profile(line: PackedVector2Array, section: Array, col: Color, layer: int, paint := false, rise := PackedFloat32Array()) -> void:
 	if line.size() < 2:
 		return
 	var side := Way.sides(line)
@@ -33,7 +33,7 @@ func profile(line: PackedVector2Array, section: Array, col: Color, layer: int, p
 			for e in 2:
 				var s: Vector2 = [a, b][e]
 				var p := line[i] + side[i] * s.x
-				_v.append(Vector3(p.x, s.y, p.y))
+				_v.append(Vector3(p.x, s.y + (0.0 if rise.is_empty() else rise[i]), p.y))
 				_n.append(Vector3(side[i].x * up.x, up.y, side[i].y * up.x).normalized())
 				_c.append(c)
 				_uv.append(Vector2(e, l))

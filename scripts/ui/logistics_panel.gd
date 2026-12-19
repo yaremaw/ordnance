@@ -64,7 +64,7 @@ func _card(sec: Dictionary) -> Control:
 		live.append(func() -> void:
 			if sim.buildings.has(b.id):
 				dot.modulate = Inspector.status_of(sim, b)[2])
-		c.add_child(UiKit.card(UiKit.row([UiKit.image(Defs.thumb(b.def_id), 30), UiKit.label(b.def.name, 14), UiKit.spacer(), dot], 8), func() -> void:
+		c.add_child(UiKit.card(UiKit.row([UiKit.pic(b.def_id, 30), UiKit.label(b.def.name, 14), UiKit.spacer(), dot], 8), func() -> void:
 			hud.world.camera.focus(b.center(), minf(hud.world.camera.dist, 110))
 			hud._on_picked(b), "Ghost", 6))
 	return UiKit.panel(UiKit.row([strip, c], 10), "Well")

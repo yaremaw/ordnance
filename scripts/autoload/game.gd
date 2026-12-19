@@ -2,9 +2,10 @@ extends Node
 ## Owns the running simulation, time speed, saves and scene changes.
 
 var testing := false   ## started by a test script
-var manual_path := "user://save.dat"
-var autosave_path := "user://autosave.dat"
-var sandbox_path := "user://sandbox.dat"   ## kept apart, so playing around never replaces the campaign
+## Games from before the small start keep their files (save.dat and so on), they are not opened any more.
+var manual_path := "user://works_save.dat"
+var autosave_path := "user://works_autosave.dat"
+var sandbox_path := "user://works_sandbox.dat"   ## kept apart, so playing around never replaces the campaign
 const SPEEDS := [0.0, 1.0, 2.0, 4.0]
 
 var sim: Sim
@@ -63,7 +64,7 @@ func _read(path: String) -> Variant:
 	if f == null or f.get_length() < 8:
 		return null
 	var d: Variant = f.get_var()
-	return d if d is Dictionary and d.get("version", 0) in [2, 3, 4] else null
+	return d if d is Dictionary and d.get("version", 0) == 9 else null
 
 
 func load_game() -> bool:
@@ -77,7 +78,7 @@ func load_game() -> bool:
 
 
 func save_game(auto := false) -> bool:
-	if sim == null:
+	if sim == null or sim.transport.old_bays:   # still being rebuilt
 		return false
 	var f := FileAccess.open(sandbox_path if sim.sandbox else (autosave_path if auto else manual_path), FileAccess.WRITE)
 	if f == null:

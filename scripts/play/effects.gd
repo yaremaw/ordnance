@@ -14,6 +14,7 @@ const HIDDEN := Transform3D(Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3(0,
 
 var shake := Callable()     ## (amount, where)
 var ears := Vector3.ZERO    ## where the player is, for loudness
+var roads: RoadView         ## they lie higher than the land
 var flat := false           ## a level map at height 0 instead of the land around the factory
 var _pools := {}
 var _bullets := []
@@ -76,7 +77,9 @@ func _ready() -> void:
 
 
 func _floor(x: float, z: float) -> float:
-	return 0.0 if flat else Geo.height(x, z)
+	if flat:
+		return 0.0
+	return maxf(Geo.surface(Vector2(x, z)), roads.lift(Vector2(x, z)) if roads else 0.0)
 
 
 func _decal(col: Color) -> QuadMesh:

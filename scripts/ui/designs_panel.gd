@@ -22,18 +22,16 @@ func _build() -> void:
 	grid.add_theme_constant_override("v_separation", 6)
 	for p: String in Defs.PRODUCT_ORDER:
 		var open := sim.unlock(p)
-		var im := UiKit.image(Defs.thumb(p), 50)
+		var im := UiKit.pic(p, 50)
 		var c := UiKit.card(im, func() -> void:
 			current = p
-			rebuild(), "", 6, Defs.PRODUCTS[p].name if open else "Unlocks later in the campaign")
+			rebuild(), "", 6, Defs.PRODUCTS[p].name if open else "For a bigger company")
 		var btn: Button = c.get_meta("btn")
 		btn.disabled = not open
 		if not open:
-			im.modulate = Color(0.2, 0.25, 0.3, 0.35)
+			im.modulate = Color(0.2, 0.22, 0.16, 0.35)
 		if p == current:
-			var sb := UiKit.box(UiKit.ACCENT_SOFT, 6, 2, UiKit.ACCENT)
-			btn.add_theme_stylebox_override("normal", sb)
-			btn.add_theme_stylebox_override("hover", sb)
+			UiKit.choose(btn)
 		grid.add_child(UiKit.expand(c))
 	add(grid)
 	_model()
@@ -45,10 +43,10 @@ func _model() -> void:
 	body.add_child(HSeparator.new())
 	var texts := UiKit.col([UiKit.title(pr.name, 19), UiKit.label("Mark %d" % sim.mark_of(current), 14, UiKit.ACCENT, false, 600), UiKit.para(pr.desc, 14)], 2)
 	texts.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	add(UiKit.row([UiKit.image(Defs.thumb(current), 96), texts], 12))
+	add(UiKit.row([UiKit.pic(current, 96), texts], 12))
 	stat("Price", func() -> String: return Defs.money(sim.unit_price(current)), "money")
-	if not sim.unlock("design_bureau"):
-		add(UiKit.panel(UiKit.para("Improvements open with the Design Bureau, after directive 3."), "Well"))
+	if not sim.unlock("drawing_office"):
+		add(UiKit.panel(UiKit.para("Improvements begin with a Drawing Office, once you are a local company."), "Well"))
 		return
 	var pending := false
 	for s: String in pr.stats:
@@ -57,7 +55,7 @@ func _model() -> void:
 		pending = pending or draft > cert
 		var pips := UiKit.row([], 4)
 		for i in Defs.STAT_MAX:
-			var col := UiKit.ACCENT if i < cert else (Color("e0a52b") if i < draft else Color("d5dad8"))
+			var col := UiKit.ACCENT if i < cert else (Color("e0a52b") if i < draft else Color("cfc8b1"))
 			var pip := UiKit.bar(1, 8, col)
 			UiKit.bar_color(pip, col)
 			pips.add_child(pip)

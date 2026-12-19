@@ -13,6 +13,7 @@ func _ready() -> void:
 	enabled = false    # no moving over the map with the keys
 	process_priority = 10
 	near = 0.3
+	far = 5000.0
 
 
 func follow(r: Rover) -> void:

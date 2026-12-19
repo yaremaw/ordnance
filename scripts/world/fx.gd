@@ -9,8 +9,10 @@ static func puff_texture(add: bool) -> Texture2D:
 	return load("res://assets/textures/%s.png" % ("flame" if add else "smoke"))
 
 
-static func _material(add: bool) -> StandardMaterial3D:
-	if not _mat.has(add):
+## still: smoke that stands behind things. Only blasts on the ground are drawn a little nearer than they are.
+static func _material(add: bool, still := false) -> StandardMaterial3D:
+	var key := int(add) + 2 * int(still)
+	if not _mat.has(key):
 		var m := StandardMaterial3D.new()
 		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -20,10 +22,11 @@ static func _material(add: bool) -> StandardMaterial3D:
 		m.albedo_texture = puff_texture(add)
 		m.vertex_color_is_srgb = true
 		m.disable_fog = true
-		m.use_z_clip_scale = true   # drawn a little nearer, so the ground does not cut the sprites
-		m.z_clip_scale = 0.95
-		_mat[add] = m
-	return _mat[add]
+		if not still:
+			m.use_z_clip_scale = true   # so the ground does not cut the sprites
+			m.z_clip_scale = 0.992
+		_mat[key] = m
+	return _mat[key]
 
 
 static func particles(amount: int, life: float, size: float, colors: Array, add := false) -> CPUParticles3D:
@@ -50,6 +53,7 @@ static func particles(amount: int, life: float, size: float, colors: Array, add 
 
 static func chimney(parent: Node3D, at: Vector3, col := Color(0.82, 0.82, 0.84), size := 3.2) -> CPUParticles3D:
 	var p := particles(14, 5.5, size, [Color(col, 0.0), Color(col, 0.42), Color(col, 0.18), Color(col, 0.0)])
+	p.mesh.material = _material(false, true)
 	p.preprocess = 6.0
 	p.direction = Vector3(0.35, 1, 0.1)
 	p.spread = 7

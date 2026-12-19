@@ -15,7 +15,8 @@ import sys
 import numpy as np
 from PIL import Image
 
-N = 1024
+N = int(os.environ.get("TEX_N", "1024"))   # scan_surfaces.py draws at 2048
+K = N / 1024   # pixel sizes below are written for 1024
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "assets", "textures")
 fy = np.fft.fftfreq(N)[:, None] * N
 fx = np.fft.rfftfreq(N)[None, :] * N
@@ -37,7 +38,8 @@ def noise(seed, lo=1, hi=512, beta=1.6, ax=1.0, ay=1.0):
 
 
 def blur(a, px, py=None):
-    py = px if py is None else py
+    py = (px if py is None else py) * K
+    px = px * K
     g = np.exp(-2 * (np.pi ** 2) * ((fx / N * px) ** 2 + (fy / N * py) ** 2))
     return np.fft.irfft2(np.fft.rfft2(a) * g, s=(N, N))
 
@@ -116,11 +118,11 @@ def scratches(seed, n, length=60, wide=1):
     r = np.random.default_rng(seed)
     im = np.zeros((N, N))
     for _ in range(n):
-        x, y, a, l = r.random() * N, r.random() * N, r.random() * np.pi, r.random() * length + 6
+        x, y, a, l = r.random() * N, r.random() * N, r.random() * np.pi, (r.random() * length + 6) * K
         t = np.arange(int(l))
         ix = (x + np.cos(a) * t).astype(int) % N
         iy = (y + np.sin(a) * t).astype(int) % N
-        for w in range(wide):
+        for w in range(max(1, round(wide * K))):
             im[iy, (ix + w) % N] = r.random()
     return im
 
@@ -131,10 +133,10 @@ def plain():
     d = noise(1, 2, 60, 1.5)
     f = noise(2, 60, 512, 0.6)
     chip = st(noise(3, 12, 300, 1.0), 2.5, 2.9)
-    c = grey(1 + 0.055 * d + 0.03 * f)
+    c = grey(1 + 0.05 * d + 0.012 * f)
     c = lay(c, [0.62, 0.5, 0.4], chip * 0.7)
     c = lay(c, [0.66, 0.6, 0.52], streaks(4) * 0.35)
-    return Tex(2, c, 0.0004 * f - 0.001 * chip, 0.52 + 0.06 * d + 0.25 * chip)
+    return Tex(2, c, 0.00012 * f - 0.001 * chip, 0.52 + 0.06 * d + 0.25 * chip)
 
 
 def sheet():
@@ -156,7 +158,7 @@ def sheet():
     stain = streaks(12)
     c = grey(1.04 + 0.05 * d - 0.16 * (1 - rib) * (blur(1 - rib, 6)))
     c = lay(c, [0.6, 0.53, 0.45], stain * 0.45)
-    rust = blur(np.roll(scr, 14, 0), 3, 16) * 2.2 * st(noise(13, 2, 40, 1), 0.1, 1.2)
+    rust = blur(np.roll(scr, round(14 * K), 0), 3, 16) * 2.2 * st(noise(13, 2, 40, 1), 0.1, 1.2)
     c = lay(c, [0.52, 0.27, 0.13], np.clip(rust, 0, 0.75))
     c *= (1 - 0.35 * lap)[..., None]
     return Tex(2, c, h, 0.46 + 0.06 * d + 0.25 * stain, 14)
@@ -177,9 +179,11 @@ def brick():
     grain = noise(23, 30, 512, 0.7)
     blot = noise(24, 3, 40, 1.3)
     b = np.stack([0.80 + 0.5 * v, 0.80 + 0.36 * v, 0.80 + 0.30 * v], 2) * (1 + 0.09 * grain + 0.08 * blot)[..., None]
-    burnt = (v > 0.87)[..., None]
-    b = np.where(burnt, b * np.array([0.5, 0.52, 0.6]), b)
-    mort = np.array([1.12, 1.35, 1.5]) * (1 + 0.08 * grain)[..., None]
+    burnt = (v > 0.9)[..., None]
+    b = np.where(burnt, b * np.array([0.6, 0.62, 0.66]), b)
+    soot = st(noise(26, 1, 18, 1.5), 0.2, 2.0)
+    b = b * (1 - 0.3 * soot)[..., None]
+    mort = np.array([0.95, 1.18, 1.3]) * (1 + 0.08 * grain)[..., None]
     c = mort * (1 - m[..., None]) + b * m[..., None]
     c = lay(c, [0.55, 0.55, 0.55], streaks(25) * 0.4)
     h = m * 0.007 + grain * 0.0006 * m + (v - 0.5) * 0.002 * m
@@ -219,11 +223,12 @@ def seam():
     cross = 1 - st(np.abs((Y * 2 + np.floor(X * 8 + 0.5) * 0.37) % 1 - 0.5) * 2, 0.002, 0.006)
     c = grey(1.0 + 0.07 * (tray - 0.5) + 0.05 * oil + 0.12 * ridge)
     c = lay(c, [0.58, 0.53, 0.47], s * 0.5 + cross * 0.4)
-    c = lay(c, [0.62, 0.36, 0.2], st(noise(44, 4, 120, 1.1, ax=4) + ridge, 2.0, 3.2) * 0.6)
+    c = lay(c, [0.82, 0.46, 0.27], st(noise(44, 3, 160, 1.1, ax=3) + ridge * 0.6 + cross, 1.1, 2.5) * 0.75)
+    c = lay(c, [0.6, 0.36, 0.24], st(noise(45, 2, 60, 1.3, ax=2), 1.2, 2.4) * 0.45)
     shade = blur(ridge, 8, 1)
     c *= (1 - 0.18 * shade * (1 - ridge))[..., None]
-    h = ridge * 0.04 + oil * 0.003 - cross * 0.003
-    return Tex(4, c, h, 0.42 + 0.05 * oil + 0.3 * s, 14)
+    h = ridge * 0.04 - cross * 0.003
+    return Tex(4, c, h, 0.62 + 0.04 * oil + 0.2 * s, 14)
 
 
 def metal():
@@ -232,10 +237,10 @@ def metal():
     br = noise(52, 20, 512, 0.5, ax=1, ay=18)
     d = noise(53, 2, 50, 1.4)
     sc = blur(scratches(54, 500, 90), 0.7) * 3
-    c = grey(1.0 + 0.13 * (idm - 0.5) + 0.035 * br + 0.07 * d + 0.25 * np.clip(sc, 0, 1))
+    c = grey(1.0 + 0.06 * (idm - 0.5) + 0.03 * br + 0.035 * d + 0.25 * np.clip(sc, 0, 1))
     r = st(noise(55, 4, 200, 1.2), 1.3, 2.6)
     c = lay(c, [0.62, 0.36, 0.2], r * 0.7)
-    return Tex(2, c, 0.0003 * br - 0.0006 * np.clip(sc, 0, 1), 0.34 + 0.10 * (idm - 0.5) + 0.08 * d + 0.4 * r)
+    return Tex(2, c, 0.0003 * br - 0.0006 * np.clip(sc, 0, 1), 0.42 + 0.05 * (idm - 0.5) + 0.04 * d + 0.35 * r)
 
 
 def bitumen():
@@ -314,20 +319,19 @@ def rust():
 
 
 def yard():
-    """Concrete hard standing: 4 m bays, joints, oil, tyre marks, cracks."""
+    """Concrete floor: 4 m bays with joints, a little oil, hairline cracks, fine grain. Nothing big enough to repeat."""
     e = np.minimum(np.minimum(X, 1 - X), np.minimum(Y, 1 - Y)) * 4
-    j = 1 - st(e, 0.012, 0.03)
-    a = noise(111, 1, 24, 1.4)
+    j = 1 - st(e, 0.010, 0.022)
+    a = noise(111, 3, 40, 1.1)
     f = noise(112, 60, 512, 0.5)
-    oil = st(noise(113, 2, 40, 1.5), 1.35, 2.4)
+    g = noise(118, 140, 512, 0.1)
+    oil = st(noise(113, 5, 60, 1.4), 1.9, 3.0)
     d1, d2, _ = cells(114, 3, 1.0)
-    crack = (1 - st(d2 - d1 + noise(115, 6, 200, 1.1) * 0.02, 0.004, 0.018)) * st(noise(116, 1, 5, 1.2), 0.2, 0.9)
-    tyre = st(noise(117, 2, 60, 1.0, ax=1, ay=16) + 0.3 * f, 0.9, 2.4)
-    c = grey(1.0 + 0.09 * a + 0.06 * f)
-    c = lay(c, [0.36, 0.35, 0.34], oil * 0.5)
-    c = lay(c, [0.55, 0.54, 0.52], tyre * 0.5)
-    c = lay(c, [0.28, 0.27, 0.25], np.clip(j + crack * 0.8, 0, 1) * 0.8)
-    return Tex(4, c, -0.01 * j - 0.005 * crack + 0.0006 * f + 0.002 * a, 0.88 - 0.35 * oil, 8)
+    crack = (1 - st(d2 - d1 + noise(115, 6, 200, 1.1) * 0.012, 0.0015, 0.007)) * st(noise(116, 1, 5, 1.2), 0.9, 1.5)
+    c = grey(1.0 + 0.035 * a + 0.05 * f + 0.035 * g)
+    c = lay(c, [0.5, 0.49, 0.47], oil * 0.35)
+    c = lay(c, [0.45, 0.44, 0.42], np.clip(j * 0.8 + crack * 0.45, 0, 1) * 0.8)
+    return Tex(4, c, -0.008 * j - 0.0015 * crack + 0.0006 * f + 0.0006 * a, 0.88 - 0.12 * oil, 8)
 
 
 def roller():
@@ -417,11 +421,16 @@ def grass():
     return Tex(3, c, blur(h, 0.8), 0.92, 10)
 
 
-def dry():
-    c, h = blades(211, 46000, [rgb("9a8d58"), rgb("857a48"), rgb("a89a68"), rgb("6f7040"), rgb("7a6f45")], 40, 2, base=rgb("5a4c34"))
-    soil = st(noise(213, 3, 60, 1.2), 0.6, 1.8)
-    c = lay(c, rgb("6f5d43"), soil * 0.6)
-    return Tex(3, c, blur(h, 0.8) * (1 - 0.6 * soil), 0.94, 10)
+def sward():
+    """Dense meadow from above, for the view from high up: short blades in every direction over small light and dark
+    tufts. No lit and shaded sides and no large shapes, or it looks like water from afar."""
+    c, h = blades(217, 150000, [rgb("5f7a2e"), rgb("6c8634"), rgb("54702b"), rgb("7d8d40"), rgb("4c6828"), rgb("858a48")], 13, 1, base=rgb("3d4d20"))
+    d1, _, i = cells(218, 70, 1.0)
+    e1, _, j = cells(219, 34, 1.0)
+    tuft = (1.1 - 0.5 * d1) * (0.86 + 0.28 * i) * (1.06 - 0.2 * e1) * (0.92 + 0.16 * j)
+    c = c * blur(tuft, 2.5)[..., None]
+    c = c * (1 + 0.05 * noise(220, 10, 60, 0.4))[..., None]
+    return Tex(13, c, blur(h, 1.2), 0.93, 1)
 
 
 def stones(seed, layers, cols, dirt, size):
@@ -481,29 +490,47 @@ def sand():
     return Tex(4, c, rip * 0.008 + g * 0.0008, 0.9, 10)
 
 
-def crop():
-    """Young cereal in rows along Y, 10 rows on 3 m."""
-    c, h = blades(261, 42000, [rgb("71803c"), rgb("82894a"), rgb("5f7233"), rgb("959058")], 30, 2, base=rgb("5c4a34"))
-    p = np.abs(((X * 10) % 1) - 0.5) * 2 + 0.16 * noise(263, 10, 200, 0.8)
-    gap = st(p, 0.55, 0.9)
-    soil = rgb("6b563c")[None, None, :] * (1 + 0.16 * noise(264, 10, 400, 0.8))[..., None]
-    c = c * (1 - gap[..., None]) + soil * gap[..., None]
-    return Tex(3, c, blur(h, 0.8) * (1 - gap) + 0.04 * (1 - gap), 0.93, 10)
+def litter():
+    """Floor of the woods: dead leaves of several years over dark earth, twigs, some moss."""
+    r = np.random.default_rng(261)
+    c = rgb("41352a")[None, None, :] * (1 + 0.2 * noise(262, 4, 300, 1.0))[..., None]
+    h = np.zeros((N, N))
+    cols = np.array([rgb("6f5638"), rgb("7d6443"), rgb("5c4630"), rgb("8a7250"), rgb("4d3d2b"), rgb("6b4a30")])
+    n = 9000
+    x, y, a = r.random(n) * N, r.random(n) * N, r.random(n) * 2 * np.pi
+    l, w = 9 + 8 * r.random(n), 4 + 3.5 * r.random(n)
+    tone = cols[r.integers(0, 6, n)] * (0.6 + 0.6 * r.random((n, 1))) * (0.7 + 0.45 * np.arange(n) / n)[:, None]
+    u = np.linspace(-1, 1, 30)
+    for k in range(0, n, 100):
+        m = slice(k, k + 100)
+        for s in u:
+            for t in u[::2]:
+                if abs(t) > (1 - abs(s) ** 1.8):
+                    continue
+                px = x[m] + np.cos(a[m]) * s * l[m] - np.sin(a[m]) * t * w[m]
+                py = y[m] + np.sin(a[m]) * s * l[m] + np.cos(a[m]) * t * w[m]
+                q = (py.astype(int) % N, px.astype(int) % N)
+                c[q] = tone[m] * (0.72 if abs(t) < 0.08 else 1.0 + 0.2 * t)
+                h[q] = 0.006 + 0.004 * t + 0.004 * k / n
+    moss = st(noise(266, 2, 40, 1.5), 0.9, 1.9)
+    c = lay(c, rgb("4c5a2c"), moss * 0.75 * (0.7 + 0.3 * noise(267, 60, 400, 0.4)))
+    return Tex(4, c * (1 + 0.1 * noise(268, 1, 8, 1.4))[..., None], blur(h, 0.7), 0.94, 8)
 
 
-def soil():
-    """Ploughed field: furrows along Y, 8 on 4 m."""
-    p = (X * 8) % 1
-    w = noise(271, 4, 120, 1.1)
-    fur = np.sin(p * 2 * np.pi + w * 0.25)
-    d1, _, idm = cells(272, 70)
-    clod = st(0.55 - d1, 0, 0.4) * (idm > 0.35)
-    c = rgb("6d5540")[None, None, :] * (0.95 + 0.16 * fur + 0.16 * clod + 0.1 * w)[..., None]
-    return Tex(4, c, fur * 0.06 + clod * 0.02, 0.95, 12)
+def mud():
+    """Wet earth that was driven and walked over: lumps, dents, smooth dark places where the water stands."""
+    a = noise(271, 2, 60, 1.5)
+    f = noise(272, 30, 400, 1.0)
+    d1, _, idm = cells(273, 34, 1.0)
+    dent = st(0.5 - d1, 0, 0.35) * (idm > 0.55)
+    wet = st(-a + 0.2 * f, 0.1, 1.1)
+    c = rgb("5f4c38")[None, None, :] * (1 + 0.1 * a + 0.08 * f - 0.12 * dent)[..., None]
+    c = lay(c, rgb("3d3126"), wet * 0.75)
+    return Tex(4, c, (a * 0.012 + f * 0.003 - dent * 0.012) * (1 - 0.75 * wet), 0.9 - 0.5 * wet, 9)
 
 
 SURF = [plain, sheet, brick, concrete, seam, metal, bitumen, wood, army, track, rust, yard, roller, louver, tiles, canvas]
-LAND = [grass, dry, dirt, gravel, asphalt, sand, crop, soil]
+LAND = [grass, sward, dirt, gravel, asphalt, sand, litter, mud]
 
 
 def detail_maps():
@@ -524,11 +551,17 @@ def detail_maps():
 
 def main():
     os.makedirs(OUT, exist_ok=True)
-    detail_maps()
+    if len(sys.argv) == 1:
+        detail_maps()
+    only = [a for a in sys.argv[1:] if not a.startswith("--")]   # names of layers: the others stay as they are
     for name, fns, mult in (("surf", SURF, True), ("land", LAND, False)):
-        ca = Image.new("RGBA", (N, N * len(fns)))
-        na = Image.new("RGBA", (N, N * len(fns)))
+        if only and not any(f.__name__ in only for f in fns):
+            continue
+        ca = Image.open(os.path.join(OUT, name + "_c.png")).copy() if only else Image.new("RGBA", (N, N * len(fns)))
+        na = Image.open(os.path.join(OUT, name + "_n.png")).copy() if only else Image.new("RGBA", (N, N * len(fns)))
         for i, f in enumerate(fns):
+            if only and f.__name__ not in only:
+                continue
             t = f()
             c, n = t.images(mult)
             ca.paste(c, (0, N * i))

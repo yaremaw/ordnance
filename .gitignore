@@ -10,3 +10,7 @@ __pycache__/
 /videos/*.mp4
 /screenshots/
 /save_backups/
+/source/tripo/*.glb
+/source/tripo/*.blend
+/pictures/
+/source/tripo/*.blend1

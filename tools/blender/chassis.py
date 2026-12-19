@@ -9,7 +9,7 @@ import math
 from mathutils import Vector
 
 from kit import Model
-from tank import HUB, IDLER, R, SPROCKET, TX, WHEELS
+from tank import HUB, IDLER, ROLLERS, SPROCKET, TX, W, WHEELS
 from vehicles import REG
 
 OLIVE, DISC, RUBBER = "636b4d", "4b523d", "2c2d2f"
@@ -18,12 +18,13 @@ ENGINE, HEAD, ALU = "5f6d68", "87918c", "aab0b2"
 DRIVE, DRIVEN, DRUM, BAR = "b79f66", "8794a1", "a4604a", "b8763f"
 
 PIVOT = (0.30, 0.54)                     # arm: this far ahead of its wheel, height
-OUT = (-2.36, 0.80)                      # main shaft of the gearbox: y, z
+OUT = (-2.56, 0.80)                      # main shaft of the gearbox: y, z
 _d = Vector((0.33, 0.12)).normalized() * 0.349
 IN = (OUT[0] + _d.x, OUT[1] + _d.y)      # the shaft that comes from the clutch
-CRANK = (-1.25, 0.75)
+CRANK = (-1.45, 0.75)
 # teeth on the incoming and on the main shaft, place across the hull. The same numbers are in chassis.gd.
-PAIRS = {"r": (8, 35, -0.52), "1": (9, 47, -0.30), "2": (14, 42, -0.12), "3": (18, 38, 0.10), "4": (23, 33, 0.28), "5": (28, 28, 0.50)}
+PAIRS = {"r": (8, 35, -0.48), "1": (8, 48, -0.33), "2": (13, 43, -0.21), "3": (16, 40, -0.06), "4": (18, 38, 0.06), "5": (23, 33, 0.21), "6": (27, 29, 0.33), "7": (32, 24, 0.48)}
+SLEEVES = (-0.405, -0.135, 0.135, 0.405)
 MOD = 2 * 0.349 / 56
 
 
@@ -106,20 +107,20 @@ def bolts(m, x, y, z, r, n, size, s, c=STEEL, start=0.0):
 
 
 def wheel(m, x, y, z, s):
-    """Cast double wheel with five open spokes."""
+    """Cast double wheel with eight ribs."""
     for dx in (-0.155, 0.155):
         c = x + dx
-        lathe(m, c, y, z, [(-0.078, 0.335), (-0.078, 0.385), (-0.062, 0.403), (0.062, 0.403), (0.078, 0.385), (0.078, 0.335)], RUBBER, 40)
-        lathe(m, c, y, z, [(-0.07, 0.295), (-0.072, 0.337)], OLIVE, 40)
-        lathe(m, c, y, z, [(0.072, 0.337), (0.07, 0.295)], OLIVE, 40)
-        lathe(m, c, y, z, [(0.07, 0.295), (0.03, 0.28), (-0.03, 0.28), (-0.07, 0.295)], DISC, 40)     # inside of the rim
+        lathe(m, c, y, z, [(-0.078, 0.315), (-0.078, 0.358), (-0.062, 0.375), (0.062, 0.375), (0.078, 0.358), (0.078, 0.315)], RUBBER, 40)
+        lathe(m, c, y, z, [(-0.07, 0.275), (-0.072, 0.317)], OLIVE, 40)
+        lathe(m, c, y, z, [(0.072, 0.317), (0.07, 0.275)], OLIVE, 40)
+        lathe(m, c, y, z, [(0.07, 0.275), (0.03, 0.26), (-0.03, 0.26), (-0.07, 0.275)], DISC, 40)     # inside of the rim
         f = 1 if dx > 0 else -1
-        for k in range(5):
-            t = 2 * math.pi * k / 5 + math.pi / 2
+        for k in range(8):
+            t = 2 * math.pi * k / 8 + math.pi / 2
             u, v = Vector((0, math.cos(t), math.sin(t))), Vector((0, -math.sin(t), math.cos(t)))
             o = Vector((c, y, z))
-            m.hull([o + u * r + v * w * e + Vector((h, 0, 0)) for r, w, hs in ((0.09, 0.055, (-0.035, 0.045)), (0.287, 0.085, (-0.03, 0.03))) for e in (-1, 1) for h in hs], OLIVE, "body", 0.006)
-            m.hull([o + u * r + v * w * e + Vector((f * h, 0, 0)) for r, w, hs in ((0.1, 0.018, (0.04, 0.075)), (0.275, 0.014, (0.025, 0.045))) for e in (-1, 1) for h in hs], OLIVE, "body", 0)
+            m.hull([o + u * r + v * w * e + Vector((h, 0, 0)) for r, w, hs in ((0.09, 0.034, (-0.035, 0.045)), (0.267, 0.05, (-0.03, 0.03))) for e in (-1, 1) for h in hs], OLIVE, "body", 0.006)
+            m.hull([o + u * r + v * w * e + Vector((f * h, 0, 0)) for r, w, hs in ((0.1, 0.014, (0.04, 0.075)), (0.255, 0.012, (0.025, 0.045))) for e in (-1, 1) for h in hs], OLIVE, "body", 0)
     lathe(m, x, y, z, [(-0.215, 0.0), (-0.215, 0.10), (-0.2, 0.115), (0.2, 0.115), (0.215, 0.10), (0.215, 0.0)], OLIVE, 24)
     o = x + s * 0.215
     cap = [(0.0, 0.085), (0.03, 0.08), (0.045, 0.06), (0.045, 0.0)]
@@ -181,6 +182,10 @@ def running_gear(m):
         m.part("cog_%s1" % n, (x, IDLER[0], IDLER[1]))
         idler(m, x, IDLER[0], IDLER[1], s)
         m.part("body")
+        for y, z, r in ROLLERS:     # they carry the upper run
+            lathe(m, x - s * 0.06, y, z, [(-0.08, 0.0), (-0.08, r), (0.08, r), (0.08, 0.0)], RUBBER, 24)
+            lathe(m, x - s * 0.06, y, z, [(-0.085, 0.0), (-0.085, r * 0.7), (0.085, r * 0.7), (0.085, 0.0)], OLIVE, 20)
+            m.tube((s * 1.0, y, z), (x - s * 0.14, y, z), 0.035, SHAFT, seg=10)
         for y in WHEELS:
             m.tube((s * 0.96, y + PIVOT[0], PIVOT[1]), (s * 1.04, y + PIVOT[0], PIVOT[1]), 0.07, DARK, seg=16)
         m.tube((s * 0.99, IDLER[0], IDLER[1]), (s * 1.14, IDLER[0], IDLER[1]), 0.05, SHAFT, seg=12)
@@ -256,11 +261,11 @@ def power(m):
         lathe(m, s * 0.588, *OUT, [(-0.008, 0.03), (-0.008, 0.07), (0.008, 0.07), (0.008, 0.03)], SHAFT, 20)
     b = angle(IN, OUT)
     for k, (ni, no, x) in PAIRS.items():
-        w = 0.056
+        w = 0.044
         m.part("in_" + k, (0, *IN))
         gear(m, x, IN, ni, MOD, w, DRIVE, b, 0.026)
         m.part("out_" + k, (0, *OUT))
-        lathe(m, x, *OUT, [(-0.045, 0.034), (-0.045, 0.052), (0.045, 0.052), (0.045, 0.034)], STEEL, 16)
+        lathe(m, x, *OUT, [(-0.036, 0.034), (-0.036, 0.052), (0.036, 0.052), (0.036, 0.034)], STEEL, 16)
         if k != "r":
             gear(m, x, OUT, no, MOD, w, DRIVEN, b + math.pi + math.pi / no, 0.034)
     # reverse: a third gear between the two turns the movement round
@@ -277,14 +282,14 @@ def power(m):
     turn = (p - b) * ni / nc
     m.part("back", (0, *c))
     phase = p + math.pi + math.pi / nc + turn
-    gear(m, x, c, nc, MOD, 0.056, DRIVE, phase, 0.02)
+    gear(m, x, c, nc, MOD, 0.044, DRIVE, phase, 0.02)
     shaft(m, x - 0.07, x + 0.07, c, 0.018)
     q = angle(c, OUT)
     m.part("out_r", (0, *OUT))
-    gear(m, x, OUT, no, MOD, 0.056, DRIVEN, q + math.pi + math.pi / no + (q - phase) * nc / no, 0.034)
-    for k, xx in enumerate((-0.41, -0.01, 0.39)):      # sleeves that couple a gear to the main shaft
+    gear(m, x, OUT, no, MOD, 0.044, DRIVEN, q + math.pi + math.pi / no + (q - phase) * nc / no, 0.034)
+    for k, xx in enumerate(SLEEVES):      # sleeves that couple a gear to the main shaft
         m.part("sleeve_%d" % k, (xx, *OUT))
-        lathe(m, xx, *OUT, [(-0.026, 0.034), (-0.026, 0.072), (-0.01, 0.072), (-0.01, 0.06), (0.01, 0.06), (0.01, 0.072), (0.026, 0.072), (0.026, 0.034)], "d9dcdd", 20)
+        lathe(m, xx, *OUT, [(-0.022, 0.034), (-0.022, 0.072), (-0.008, 0.072), (-0.008, 0.06), (0.008, 0.06), (0.008, 0.072), (0.022, 0.072), (0.022, 0.034)], "d9dcdd", 20)
     # both sides: steering drum, pinion, gear on the axle of the sprocket
     dist = math.hypot(OUT[0] - SPROCKET[0], OUT[1] - SPROCKET[1])
     mod = 2 * dist / 72
@@ -321,7 +326,7 @@ def stands(m):
         stand(s * 0.975, OUT, 0.06)
         stand(s * 0.865, SPROCKET[:2], 0.075)
     for s in (-1, 1):      # rails on the floor
-        m.box(s * 0.62, -1.75, 0.44, 0.06, 1.9, 0.018, DARK, bottom=True)
+        m.box(s * 0.62, -1.95, 0.48, 0.06, 1.9, 0.018, DARK, bottom=True)
 
 
 def chassis():

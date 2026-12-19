@@ -61,7 +61,7 @@ func run(tree: SceneTree) -> void:
 	expect(s.transport.rigs_of(link.id).size() == 2, "the same two clicks bring one more vehicle")
 	# power line over two pylons
 	hud.tools.set_mode("cable")
-	var pp := s.first_of("power_plant")
+	var pp := s._place("power_plant", Vector2(-176, -62), -0.2)
 	await click(on(pp))
 	for p: Vector2 in [Vector2(-128, -40), Vector2(-95, -8), Vector2(-62, 24)]:
 		await click(at(p))

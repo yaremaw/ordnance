@@ -6,6 +6,8 @@ const PRIORITIES := ["Low", "Normal", "High"]
 
 var b: Building
 var _moving := false      ## the list of sections is open
+var _cause := {}          ## what holds it up, see PlantFacts
+var _look_rest := 0
 
 
 func show_building(x: Building, h: Hud) -> Inspector:
@@ -19,7 +21,7 @@ func _build() -> void:
 	if not sim.buildings.has(b.id):
 		return
 	_header()
-	match b.def_id:
+	match b.role:
 		"hq":
 			_hq()
 			return
@@ -45,7 +47,7 @@ func _build() -> void:
 			stat("Morale", func() -> String: return "%d%%" % sim.morale)
 		"design_bureau":
 			section("Research")
-			stat("Points per day", func() -> String: return "%.1f" % (0.16 * b.speed * sim.mod("research") * Defs.DAY), "research")
+			stat("Points per day", func() -> String: return "%.1f" % (0.16 * float(b.def.get("pace", 1.0)) * b.speed * sim.mod("research") * Defs.DAY), "research")
 			stat("Points to spend", func() -> String: return str(int(sim.rp)))
 			add(UiKit.button("Open Designs", hud.open_panel.bind("designs"), "Primary", "design"))
 		_:
@@ -55,8 +57,12 @@ func _build() -> void:
 		add(UiKit.button("Open proving ground", hud.open_panel.bind("range"), "Primary", "range"))
 		add(_demolish_button())
 		return
+	_modules()
+	_help_given()
 	_links()
 	_crew()
+	_help_got()
+	_refits()
 	_upkeep()
 
 
@@ -68,20 +74,31 @@ func _header() -> void:
 	var texts := UiKit.col([UiKit.row([dot, st], 7), fix], 2)
 	texts.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	texts.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	add(UiKit.row([UiKit.image(Defs.thumb(b.def_id), 84), texts], 12))
+	add(UiKit.row([UiKit.pic(b.def_id, 84), texts], 12))
+	var go := UiKit.button("", func() -> void: hud.act(_cause.get("do", [])), "Primary")
+	go.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	add(go)
+	_look_rest = 0
 	live.append(func() -> void:
 		var s := status_of(sim, b)
 		st.text = s[0]
-		fix.text = s[1]
-		fix.visible = s[1] != ""
-		dot.modulate = s[2])
+		dot.modulate = s[2]
+		_look_rest -= 1
+		if _look_rest < 0:   # following a fault back to its source takes a moment
+			_look_rest = 4
+			_cause = hud.facts.cause(b)
+		var known: bool = not _cause.is_empty() and s[0] != "Working"
+		fix.text = _cause.text if known else s[1]
+		fix.visible = fix.text != ""
+		go.visible = known and _cause.act != "" and _cause.do != ["show", b.id] and _cause.do != ["resume", b.id]
+		go.text = _cause.get("act", ""))
 	if b.def.mech != "" and Settings.v.hints:
 		add(UiKit.panel(UiKit.para(b.def.mech, 14), "Well"))
 
 
 ## [headline, what to do about it, colour]
 static func status_of(s: Sim, x: Building) -> Array:
-	if x.def.cat == "range" or x.def_id == "hq":
+	if x.def.cat == "range" or x.role == "hq":
 		return ["Ready", x.def.desc, UiKit.GOOD]
 	match x.status:
 		"no_power":
@@ -93,8 +110,8 @@ static func status_of(s: Sim, x: Building) -> Array:
 		"no_input":
 			var miss := []
 			var miss_keys := []
-			for k: String in Defs.RECIPES[x.recipe].in:
-				if x.count(k) < int(Defs.RECIPES[x.recipe].in[k]):
+			for k: String in x.rec.in:
+				if x.count(k) < int(x.rec.in[k]):
 					miss.append(Defs.item_name(k).to_lower())
 					miss_keys.append(k)
 			return ["Waiting for " + ", ".join(miss), _supply_hint(s, x, miss_keys[0]), UiKit.WARN]
@@ -104,11 +121,16 @@ static func status_of(s: Sim, x: Building) -> Array:
 					return ["Storage is full", "The buildings it supplies have enough for now, or the vehicles are on their way.", UiKit.GOOD]
 			return ["Storage is full", "Pick Connect and lead a vehicle route to the building that needs these goods." if s.has_outputs(x) else "Goods are waiting for transport.", UiKit.WARN]
 		"no_road":
-			return ["No road", "Draw a road from here to the highway in the west.", UiKit.BAD]
+			return ["No road", "It works as soon as a road passes it.", UiKit.BAD]
 		"no_money":
 			return ["Cannot buy materials", "The company is out of money.", UiKit.BAD]
 		"retool":
 			return ["Changing over", "Ready in %d s." % ceili(x.retool), UiKit.ACCENT]
+		"no_modules":
+			var names: Array = s.missing_modules(x).map(func(id: String) -> String: return Defs.BUILDINGS[id].name)
+			return ["Missing " + ", ".join(names), "A plant works only with all its shops within %d m of the hall. Place and turn them as you like." % int(Defs.MODULE_REACH), UiKit.BAD]
+		"no_plant":
+			return ["No plant in reach", "Stand it within %d m of a %s." % [int(Defs.MODULE_REACH), Defs.BUILDINGS[x.def.module_of].name], UiKit.WARN]
 		"paused":
 			return ["Paused", "", UiKit.INK3]
 	if x.def.has("supply"):
@@ -139,7 +161,7 @@ func _links() -> void:
 	var list := sim.transport.of_building(b.id)
 	for r: Dictionary in list:
 		add(LinkPanel.row_of(hud, live, r, b))
-	if b.def_id == "vehicle_assembly":
+	if b.role == "vehicle_assembly":
 		add(UiKit.para("Finished vehicles drive to the Railway Station by themselves. All they need is a road.", 14))
 	elif list.is_empty():
 		add(UiKit.para("No vehicle comes here yet.", 14))
@@ -176,7 +198,7 @@ func _move(to: int) -> void:
 func _hq() -> void:
 	section("Company")
 	stat("Cash", func() -> String: return "$" + Defs.commas(int(sim.money)), "money")
-	stat("Government trust", func() -> String: return "%d of 100" % sim.trust, "trust")
+	stat("Reputation", func() -> String: return "%d of 100" % sim.trust, "trust")
 	stat("Difficulty", func() -> String: return Defs.DIFFICULTY[sim.difficulty].name)
 	section("Delivered so far")
 	var any := false
@@ -184,7 +206,7 @@ func _hq() -> void:
 		if sim.delivered.get(p, 0) > 0:
 			any = true
 			var r := UiKit.stat_row(Defs.PRODUCTS[p].name, "%d %s" % [sim.delivered[p], Defs.PRODUCTS[p].unit])
-			r.add_child(UiKit.image(Defs.thumb(p), 34))
+			r.add_child(UiKit.pic(p, 34))
 			r.move_child(r.get_child(-1), 0)
 			add(r)
 	if not any:
@@ -198,35 +220,37 @@ func _line() -> void:
 		var row := UiKit.row([], 6)
 		for r: String in b.def.recipes:
 			var open: bool = sim.unlock(r)
-			var tile := UiKit.col([UiKit.image(Defs.thumb(r), 56), UiKit.label(Defs.PRODUCTS[r].name if open else "Locked", 13, UiKit.INK if open else UiKit.INK3, false, 600)], 2)
+			var tile := UiKit.col([UiKit.pic(r, 56), UiKit.label(Defs.PRODUCTS[r].name if open else "Locked", 13, UiKit.INK if open else UiKit.INK3, false, 600)], 2)
 			tile.get_child(0).size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 			(tile.get_child(1) as Label).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 			(tile.get_child(1) as Label).autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 			var c := UiKit.card(tile, func() -> void:
 				sim.set_recipe(b, r)
-				rebuild(), "", 6, Defs.PRODUCTS[r].desc if open else "Unlocks later in the campaign")
+				rebuild(), "", 6, Defs.PRODUCTS[r].desc if open else "For a bigger company")
 			var btn: Button = c.get_meta("btn")
 			btn.disabled = not open
 			if not open:
 				tile.modulate.a = 0.5
 			if b.recipe == r:
-				btn.add_theme_stylebox_override("normal", UiKit.box(UiKit.ACCENT_SOFT, 6, 2, UiKit.ACCENT))
-				btn.add_theme_stylebox_override("hover", UiKit.box(UiKit.ACCENT_SOFT, 6, 2, UiKit.ACCENT))
+				UiKit.choose(btn)
 			row.add_child(UiKit.expand(c))
 		add(row)
 	if sim.unlock("specs") and Defs.PRODUCTS.has(b.recipe):
-		section("Specification", "Special finishes cost 6% more to build")
-		var opts := []
-		for s: String in Defs.SPEC_ORDER:
-			opts.append([Defs.SPECS[s].name, Defs.SPECS[s].icon])
-		add(UiKit.segmented(opts, Defs.SPEC_ORDER.find(b.spec), func(i: int) -> void: sim.set_spec(b, Defs.SPEC_ORDER[i])))
+		section("Specification", "Finishes and modifications cost more to build. Some contracts ask for them.")
+		var all := Defs.specs_for(b.recipe)
+		var mods := all.slice(Defs.SPEC_ORDER.size())
+		for l: Array in ([Defs.SPEC_ORDER, mods] if mods else [Defs.SPEC_ORDER]):
+			var opts := []
+			for s: String in l:
+				opts.append([Defs.SPECS[s].name, Defs.SPECS[s].icon])
+			add(UiKit.segmented(opts, l.find(b.spec), func(i: int) -> void: sim.set_spec(b, l[i])))
 	section("Production")
-	var rec: Dictionary = Defs.RECIPES[b.recipe]
+	var rec: Dictionary = b.rec
 	var flow := UiKit.row([], 10)
 	for k: String in rec.in:
 		flow.add_child(_good(k, func() -> Array:
 			var n := b.count(k)
-			return ["%d / %d" % [n, rec.in[k]], UiKit.INK if n >= int(rec.in[k]) or b.working else UiKit.WARN], "Needs %d per batch" % rec.in[k]))
+			return ["%d / %d" % [n, rec.in[k]], UiKit.INK if n >= int(rec.in[k]) or (b.working and b.line.is_empty()) else UiKit.WARN], "Needs %d per batch" % rec.in[k]))
 	flow.add_child(UiKit.row([UiKit.label("→", 22, UiKit.INK3),
 		_good(b.recipe, func() -> Array: return ["%d ready" % b.count(b.product_key()), UiKit.INK], "Makes %d per batch" % rec.out)], 8))
 	var fl := FlowContainer.new()
@@ -239,9 +263,11 @@ func _line() -> void:
 	var bar := UiKit.bar(0, 8)
 	add(bar)
 	live.append(func() -> void: bar.value = b.progress)
-	stat("Output at this speed", func() -> String: return "%.1f per day" % _rate())
-	if b.def_id in ["machine_shop", "engine_works", "chem_plant"]:
-		var chem := b.def_id == "chem_plant"
+	if Assembly.STATIONS.has(b.def_id):
+		stat("On the line", func() -> String: return "%d of %d" % [Assembly.cars(b), Assembly.STATIONS[b.def_id]])
+	_output()
+	if b.role in ["machine_shop", "engine_works", "chem_plant"]:
+		var chem := b.role == "chem_plant"
 		section("Safety" if chem else "Pace")
 		var names := []
 		for p: Array in Defs.PACES:
@@ -255,7 +281,7 @@ func _line() -> void:
 			explain.call(i)))
 		explain.call(b.pace)
 		add(note)
-	elif b.def_id == "foundry":
+	elif b.role == "foundry":
 		section("Furnace")
 		var h := UiKit.bar(0, 8, Color("d9661f"))
 		add(h)
@@ -264,14 +290,21 @@ func _line() -> void:
 		add(UiKit.para("A cold furnace casts at a third of its speed. It cools whenever it has nothing to do.", 14))
 
 
-func _rate() -> float:
-	var r: Dictionary = Defs.RECIPES[b.recipe]
-	var sp := b.speed
-	if b.def_id in ["machine_shop", "engine_works", "chem_plant"]:
-		sp *= Defs.PACES[b.pace][1]
-	elif b.def_id == "foundry":
-		sp *= 0.35 + 0.65 * b.heat
-	return Defs.DAY / float(r.time) * int(r.out) * sp
+## What it made in the last days, next to what it could make.
+func _output() -> void:
+	stat("Output at this speed", func() -> String: return "%.1f per day" % PlantFacts.rate(b))
+	stat("At work", func() -> String: return "%d%% of the time" % roundi(100.0 * float(hud.facts.busy.get(b.id, 0.0))))
+	var curve := UiKit.spark(func() -> PackedFloat32Array: return hud.facts.curve(b))
+	curve.tooltip_text = "Made each day, the last %d days" % PlantFacts.DAYS
+	curve.mouse_filter = Control.MOUSE_FILTER_PASS
+	add(curve)
+	var rest := {"n": 0}
+	live.append(func() -> void:
+		rest.n -= 1
+		if rest.n < 0:
+			rest.n = 5
+			curve.visible = hud.facts.curve(b).size() > 1
+			curve.queue_redraw())
 
 
 func _good(key: String, getter: Callable, tip := "") -> Control:
@@ -279,7 +312,7 @@ func _good(key: String, getter: Callable, tip := "") -> Control:
 	v.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	var n := UiKit.label(Defs.item_name(key), 13, UiKit.INK2)
 	n.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	var im := UiKit.image(Defs.thumb(key), 46)
+	var im := UiKit.pic(key, 46)
 	im.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	var c := UiKit.col([im, n, v], 0)
 	c.custom_minimum_size.x = 74
@@ -298,14 +331,12 @@ func _yard() -> void:
 		var trend := UiKit.label("", 13, UiKit.INK2)
 		trend.custom_minimum_size.x = 52
 		trend.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-		var c := UiKit.card(UiKit.row([UiKit.image(Defs.thumb(k), 36), UiKit.label(Defs.ITEMS[k].name, 15, UiKit.INK, false, 600), UiKit.spacer(), price, trend], 10), func() -> void:
+		var c := UiKit.card(UiKit.row([UiKit.pic(k, 36), UiKit.label(Defs.ITEMS[k].name, 15, UiKit.INK, false, 600), UiKit.spacer(), price, trend], 10), func() -> void:
 			b.import_kind = k
 			b.progress = 0.0
 			rebuild(), "", 10)
 		if b.import_kind == k:
-			var sb := UiKit.box(UiKit.ACCENT_SOFT, 6, 2, UiKit.ACCENT)
-			c.get_meta("btn").add_theme_stylebox_override("normal", sb)
-			c.get_meta("btn").add_theme_stylebox_override("hover", sb)
+			UiKit.choose(c.get_meta("btn"))
 		add(c)
 		live.append(func() -> void:
 			var m: float = sim.price_of(k) / float(Defs.ITEMS[k].price)
@@ -329,7 +360,7 @@ func _stock_list(empty: String) -> void:
 			box.add_child(UiKit.para(empty))
 		for k: String in b.stock:
 			var r := UiKit.stat_row(Defs.item_name(k), str(b.stock[k]))
-			r.add_child(UiKit.image(Defs.thumb(Defs.base_of(k)), 30))
+			r.add_child(UiKit.pic(Defs.base_of(k), 30))
 			r.move_child(r.get_child(-1), 0)
 			box.add_child(r))
 
@@ -338,9 +369,9 @@ func _power() -> void:
 	section("Grid")
 	var bar := UiKit.bar(0, 8)
 	add(bar)
-	stat("Produced here", func() -> String: return "%d MW" % roundi(sim.plant_output(b)), "power")
+	stat("Produced here", func() -> String: return Defs.watts(sim.plant_output(b)), "power")
 	stat("Needed by all buildings", func() -> Array:
-		return ["%d of %d MW" % [roundi(sim.power_demand), roundi(sim.power_supply)], UiKit.BAD if sim.power_demand > sim.power_supply else UiKit.INK])
+		return ["%s of %s" % [Defs.watts(sim.power_demand), Defs.watts(sim.power_supply)], UiKit.BAD if sim.power_demand > sim.power_supply else UiKit.INK])
 	live.append(func() -> void:
 		var k := sim.power_demand / maxf(1.0, sim.power_supply)
 		bar.value = k
@@ -350,7 +381,7 @@ func _power() -> void:
 
 func _depot() -> void:
 	_stock_list("No crates waiting")
-	section("Lorries", "%d lorries, %d crates each" % [Defs.TRUCKS[b.level - 1].count, Defs.TRUCKS[b.level - 1].cap])
+	section("Lorries", "%d lorries, %d crates each" % [Defs.lorries(b.def, b.level).count, Defs.lorries(b.def, b.level).cap])
 	stat("Ready to leave", func() -> String: return str(b.trucks.filter(func(t: Dictionary) -> bool: return t.state == "idle").size()))
 	stat("On the road", func() -> String: return str(b.trucks.filter(func(t: Dictionary) -> bool: return t.state != "idle").size()))
 	_sell_toggle()
@@ -363,7 +394,7 @@ func _station() -> void:
 	stat("Next train", func() -> String:
 		match sim.train.state:
 			"away":
-				return "in %d s" % ceili(sim.train.t)
+				return "in %d s" % ceili(sim.train.t) if float(sim.train.t) > 0.5 else "waits for goods"
 			"load":
 				return "loading"
 			"in":
@@ -375,7 +406,94 @@ func _station() -> void:
 
 func _sell_toggle() -> void:
 	add(UiKit.toggle("Sell spare goods at 70% of the price", b.sell, func(v: bool) -> void: b.sell = v,
-		"When off, only goods for directives and contracts are shipped."))
+		"When off, only goods for contracts are shipped."))
+
+
+# ----------------------------------------------------------------- modules ------
+## The shops of a big plant, or the plant a shop works for.
+func _modules() -> void:
+	if b.def.has("module_of"):
+		section("Works for")
+		var p: Building = sim.plant_of(b)
+		add(_to_building(p) if p != null else UiKit.para("No %s within %d m." % [Defs.BUILDINGS[b.def.module_of].name, int(Defs.MODULE_REACH)], 14))
+		return
+	var need: Array = sim.modules_of(b.def_id)
+	if need.is_empty():
+		return
+	section("Shops", "within %d m" % int(Defs.MODULE_REACH))
+	for id: String in need:
+		var m: Building = sim.module_near(b, id)
+		if m != null:
+			add(_to_building(m))
+		else:
+			add(UiKit.row([UiKit.expand(UiKit.para(Defs.BUILDINGS[id].name + ": missing", 14, UiKit.BAD)),
+				UiKit.button("Build", func() -> void: hud.act(["build", id]), "Primary", "build")], 4))
+
+
+# ------------------------------------------------- help and modernisations ------
+## What a service building does, and for whom.
+func _help_given() -> void:
+	if not Defs.SERVICES.has(b.def_id):
+		return
+	var list := sim.helped_by(b)
+	if b.role == "boiler_house":
+		var most := int(Defs.SERVICES[b.def_id].pipes) * b.level
+		section("Heating pipes", "%d of %d" % [list.size(), most])
+		for p: Dictionary in sim.pipes_of(b.id):
+			var o: Building = sim.buildings[p.b if p.a == b.id else p.a]
+			add(UiKit.row([UiKit.expand(_to_building(o, "%d m" % roundi(Geo.length(p.pts)))), UiKit.button("", func() -> void: sim.remove_pipe(p.id), "Danger", "demolish", "Remove this pipe")], 4))
+		if list.is_empty():
+			add(UiKit.para("No building is heated yet.", 14))
+		add(action("Lay a heating pipe", func() -> void: hud.use_pipe(b), func() -> String:
+			return "" if sim.pipes_of(b.id).size() < most else "Every boiler is in use. Upgrade it for more", "Primary", "pipe"))
+		return
+	section("Helps", "%d %s" % [list.size(), "building" if list.size() == 1 else "buildings"])
+	if list.is_empty():
+		add(UiKit.para("Nothing within %d m." % roundi(Defs.SERVICES[b.def_id].reach), 14))
+	var box := UiKit.col([], 0)
+	for o: Building in list.slice(0, 8):
+		box.add_child(_to_building(o))
+	if list.size() > 8:
+		box.add_child(UiKit.para("and %d more" % (list.size() - 8), 14))
+	add(box)
+
+
+func _help_got() -> void:
+	var list := sim.helpers_of(b)
+	if list.is_empty():
+		return
+	section("Helped by")
+	var box := UiKit.col([], 0)
+	for s: Building in list:
+		box.add_child(_to_building(s, HELP[s.role]))
+	add(box)
+
+
+const HELP := {"boiler_house": "+10% speed", "repair_shop": "half the wear", "motor_pool": "cheaper vehicles", "open_store": "twice the stock", "substation": "power", "power_plant": "power", "water_tower": "fire safety"}
+
+
+## A line that leads to another building.
+func _to_building(o: Building, note := "") -> Control:
+	return UiKit.card(UiKit.row([UiKit.pic(o.def_id, 30), UiKit.label(o.def.name, 14), UiKit.spacer(), UiKit.label(note, 13, UiKit.INK2)], 8), hud.go_to.bind(o), "Ghost", 6, "Show this building")
+
+
+func _refits() -> void:
+	var all := SimWorks.refits_of(b.def_id)
+	if all.is_empty():
+		return
+	section("Modernisations", "%d of %d" % [b.refits.size(), all.size()])
+	for id: String in all:
+		var r: Dictionary = all[id]
+		var texts := UiKit.expand(UiKit.col([UiKit.label(r.name, 15, UiKit.INK, false, 600), UiKit.para(r.desc, 13)], 0))
+		if id in b.refits:
+			add(UiKit.row([texts, UiKit.icon("check", 20, UiKit.GOOD)], 8))
+		else:
+			var buy := action(Defs.money(sim.refit_cost(b, id)), func() -> void:
+				if sim.refit(b, id):
+					Sfx.play("success", 0.6), func() -> String: return sim.check_refit(b, id), "", "plus")
+			buy.custom_minimum_size.x = 104
+			buy.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			add(UiKit.row([texts, buy], 8))
 
 
 # ----------------------------------------------------------------- crew ------
@@ -391,13 +509,14 @@ func _crew() -> void:
 
 
 func _upkeep() -> void:
-	section("Building", "Level %d" % b.level)
+	var flat: bool = b.def.get("flat", false)
+	section("Building", "Level %d" % b.level if not flat else "%d × %d m" % [b.def.size.x, b.def.size.y])
 	if b.def.power > 0:
-		stat("Power use", func() -> String: return "%d MW" % roundi(b.power_need()), "power")
+		stat("Power use", func() -> String: return Defs.watts(b.power_need()), "power")
 	_section()
 	if b.road_link and b.def.cat == "production":
 		stat("Road access", func() -> String: return "+10% speed", "road")
-	if b.def_id in ["machine_shop", "engine_works"] or b.condition < 99.0:
+	if b.role in ["machine_shop", "engine_works"] or b.condition < 99.0:
 		var bar := UiKit.bar(1, 8)
 		stat("Condition", func() -> Array:
 			bar.value = b.condition / 100.0
@@ -408,7 +527,16 @@ func _upkeep() -> void:
 			return "In good shape" if b.condition >= 99.0 else ("" if sim.can_pay(sim.service_cost(b)) else "Not enough money"))
 		live.append(func() -> void: fix.text = "Service now" if b.condition >= 99.0 else "Service, " + Defs.money(sim.service_cost(b)))
 		add(UiKit.row([UiKit.toggle("Automatic", b.auto_service, func(v: bool) -> void: b.auto_service = v, "Serviced whenever condition drops below 60%"), UiKit.spacer(), fix]))
-	if b.level < 3:
+	var bigger := sim.next_size(b)
+	if bigger != "":
+		var d: Dictionary = Defs.BUILDINGS[bigger]
+		add(action("Rebuild as %s, %s" % [d.name, Defs.money(sim.extend_cost(b))], func() -> void:
+			var n := sim.extend(b)
+			if n:
+				Sfx.play("place", 0.8)
+				hud.go_to(n), func() -> String: return _extend_why(), "Primary", "up"))
+		add(UiKit.para("%d × %d m, its front stays at the street. Half the price of the old building counts, goods and crew stay." % [d.size.x, d.size.y], 14))
+	if b.level < 3 and not flat:
 		var up := action("Upgrade to level %d, %s" % [b.level + 1, Defs.money(sim.upgrade_cost(b))], func() -> void:
 			if sim.upgrade(b):
 				Sfx.play("success", 0.6)
@@ -427,6 +555,18 @@ func _upkeep() -> void:
 	add(UiKit.row([UiKit.expand(pause), UiKit.expand(_demolish_button())]))
 
 
+var _why := ""
+var _why_at := -1000
+
+
+## Looking for room takes a moment, so not in every picture.
+func _extend_why() -> String:
+	if Time.get_ticks_msec() - _why_at > 1500:
+		_why_at = Time.get_ticks_msec()
+		_why = sim.check_extend(b)
+	return _why
+
+
 func _demolish_button() -> Button:
 	return UiKit.button("Demolish, +" + Defs.money(sim.refund_of(b)), func() -> void:
 		sim.demolish(b.id)
@@ -435,7 +575,7 @@ func _demolish_button() -> Button:
 
 func _upgrade_note() -> String:
 	var n := b.level
-	match b.def_id:
+	match b.role:
 		"truck_depot":
 			return "%d lorries carrying %d crates each" % [Defs.TRUCKS[n].count, Defs.TRUCKS[n].cap]
 		"rail_station":

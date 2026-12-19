@@ -14,7 +14,7 @@ func show_route(route: int, h: Hud) -> LinkPanel:
 
 
 static func thumb(type: String, size_: int) -> TextureRect:
-	return UiKit.image(Defs.thumb(FleetView.MODEL[type]), size_)
+	return UiKit.pic(FleetView.MODEL[type], size_)
 
 
 ## Goods of a connection that its vehicles cannot lift.
@@ -42,7 +42,7 @@ static func state_of(s: Sim, r: Dictionary) -> Array:
 	var lost := left_behind(s, r)
 	if not lost.is_empty():
 		return ["Cannot lift " + Defs.item_name(lost[0]).to_lower(), UiKit.WARN]
-	return ["%.1f pallets a day" % r.flow if r.flow > 0.05 else "Waiting for goods", UiKit.INK2]
+	return ["%s goods a day" % PlantFacts.amount(r.flow) if r.flow > 0.05 else "Waiting for goods", UiKit.INK2]
 
 
 ## A line for lists: from where to where, the vehicles, the state. near: the building whose panel it is in.
@@ -86,7 +86,7 @@ func _build() -> void:
 		if not k in shown:
 			shown.append(k)
 	for k: String in shown.slice(0, 8):
-		var im := UiKit.image(Defs.thumb(k), 36, Color.WHITE if Fleet.can_carry(r.type, k) else Color(1, 1, 1, 0.3))
+		var im := UiKit.pic(k, 36, Color.WHITE if Fleet.can_carry(r.type, k) else Color(1, 1, 1, 0.3))
 		im.tooltip_text = Defs.item_name(k)
 		im.mouse_filter = Control.MOUSE_FILTER_STOP
 		goods.add_child(im)
@@ -130,18 +130,46 @@ func _build() -> void:
 
 	section("Traffic")
 	stat("State", func() -> Array: return state_of(sim, r))
-	stat("Carried so far", func() -> String: return "%d pallets" % r.sent)
+	stat("Road", func() -> String: return _roads(t))
+	stat("Carried so far", func() -> String: return "%d goods" % r.sent)
 	stat("On the way", func() -> String: return "%d of %d" % [t.rigs_of(id).filter(func(v: Rig) -> bool: return v.state == "drive").size(), t.rigs_of(id).size()])
 	add(UiKit.button("Remove, +" + Defs.money(t.rigs_of(id).size() * spec.cost * Fleet.SELL), func() -> void:
 		t.remove(id)
 		Sfx.play("demolish", 0.7), "Danger", "demolish"))
 
 
+## What the way is made of and how fast this vehicle is on it.
+func _roads(t: Transport) -> String:
+	if not t.routes.has(id) or t.routes[id].error != "":
+		return "–"
+	var r: Dictionary = t.routes[id]
+	var run := {}
+	var all := 0.0
+	var time := 0.0
+	if r.bays[0].is_empty() or r.bays[1].is_empty():
+		return "–"
+	var way: Array = t._leg(r.type, r.bays[0][0], r.bays[1][0], 1)
+	if way.is_empty():
+		return "–"
+	var m: Dictionary = way[0].metres()
+	for k: int in m:
+		if sim.roads.has(k):
+			var kind: String = sim.roads[k].kind
+			run[kind] = float(run.get(kind, 0.0)) + m[k]
+			all += m[k]
+			time += m[k] / Fleet.pace(r.type, kind)
+	if all == 0.0:
+		return "Forest road"
+	var main: String = run.keys().reduce(func(a: String, b: String) -> String: return a if run[a] >= run[b] else b)
+	var pace := roundi(all / time * 100.0)
+	return "%s, %s" % ["Mostly " + Defs.ROADS[main].name.to_lower() if run.size() > 1 else Defs.ROADS[main].name, "full speed" if pace > 99 else "%d%% speed" % pace]
+
+
 func _end(b: Building) -> Control:
 	var l := UiKit.label(b.def.name, 13, UiKit.INK, false, 600)
 	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	var im := UiKit.image(Defs.thumb(b.def_id), 64)
+	var im := UiKit.pic(b.def_id, 64)
 	im.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	return UiKit.expand(UiKit.card(UiKit.col([im, l], 2), func() -> void:
 		hud.world.camera.focus(b.center(), minf(hud.world.camera.dist, 110))

@@ -3,7 +3,7 @@ import math
 
 from mathutils import Vector
 
-from kit_core import C, Core, delete, export, reset  # noqa: F401
+from kit_core import BUILDING, C, Core, delete, export, reset  # noqa: F401
 
 
 class Model(Core):
@@ -82,8 +82,11 @@ class Model(Core):
                 spots.append(p)
         z += 0.12
         for i, p in enumerate(spots[:units + 4]):
-            if i < units:
-                self.hvac(p[0], p[1], z, 0.9 + r.random() * 0.3)
+            if i < units:   # brick shaft with a concrete lid, or a round ventilator
+                if i % 2:
+                    self.turbine(p[0], p[1], z + 0.5, 0.36)
+                else:
+                    self.box(p[0], p[1], z, 1.5, 0.75, 1.15, "brick").box(p[0], p[1], z + 1.15, 1.75, 1.0, 0.1, "concl", bottom=True)
             elif i == units:
                 self.box(p[0], p[1], z, 1.0, 1.0, 0.35, "galv").box(p[0], p[1], z + 0.35, 1.1, 1.1, 0.06, "steel")
             elif i % 2:
@@ -94,9 +97,9 @@ class Model(Core):
         return self.pipe([(x - sx / 2 + 0.7, yy, z + 0.14), (x + sx / 2 - 0.7, yy, z + 0.14)], 0.07, "galv", 6, flange=2.4)
 
     def turbine(self, x, y, z, r=0.32):
-        """Rotating roof ventilator."""
-        self.cyl(x, y, z - 0.5, r * 0.7, 0.7, "galv", seg=10)
-        return self.ball(x, y, z + 0.2 + r * 0.6, r, "galv", 12, 6, 0.8, layer="louver")
+        """Roof ventilator with a wind ring and a cap."""
+        self.cyl(x, y, z - 0.5, r * 0.75, 0.5 + r * 1.7, "galv", seg=12).cyl(x, y, z + r * 0.5, r * 1.15, r * 0.95, "galv", seg=14)
+        return self.cyl(x, y, z + r * 1.75, r * 1.05, r * 0.4, "galv", 0.04, seg=14)
 
     def goose(self, x, y, z, r=0.1, h=0.7):
         return self.pipe([(x, y, z), (x, y, z + h), (x + r * 2.6, y, z + h + r * 1.5), (x + r * 4, y, z + h - r)], r, "galv", 8)
@@ -118,7 +121,7 @@ class Model(Core):
         dx, dy, dz = x + 0.8 * s, y + 0.3 * s, z + 0.5 * s
         return self.pipe([(dx, dy, dz), (dx + 0.45 * s, dy, dz), (dx + 0.45 * s, dy, z)], 0.09 * s, "galv", 6)
 
-    def stack(self, x, y, z, r, h, c="concl", bands=True):
+    def stack(self, x, y, z, r, h, c="brick", bands=False):
         """Chimney with rings, service platforms, ladder and lightning rods."""
         top = r * 0.72
         self.cyl(x, y, z, r * 1.25, 0.5, "concd", seg=20)
@@ -163,11 +166,55 @@ class Model(Core):
         self.seed = self.rnd.random()
         self.quad(*q, "blue", "glass", panes=panes)
         self.seed = 0.5
+        if BUILDING[0] and panes != 0 and w > 0.35 and h > 0.35:
+            self.sash(axis, fixed, out, a, z, w, h, o, panes)
         return self
+
+    reveal = "concl"   # the wall around a window: it stands forward, so the glass sits back in it
+
+    def sash(self, axis, fixed, out, a, z, w, h, o, panes=None):
+        """Frame and glazing bars in front of the glass, where the glass shader draws them, and the reveal around."""
+        if panes is None:
+            panes = max(1, min(15, round(w / 1.1))) * 16 + max(1, min(15, round(h / 1.1)))
+        cols, rows = max(1, panes // 16), max(1, panes % 16)
+        steel = w > 2.2 or cols * rows >= 12 or getattr(self, "steel", False)   # steel: a model of steel windows only
+        c, fw, bar = ("framed", 0.05, 0.03) if steel else ("frame", 0.07, 0.04)
+        def wb(aa, oo, zz, ww, dd, hh, col):
+            self.wbox(axis, fixed, out, aa, oo, zz, ww, dd, hh, col)
+        e = o - 0.012
+        wb(a - w / 2 + fw / 2, e, z, fw, 0.06, h, c)
+        wb(a + w / 2 - fw / 2, e, z, fw, 0.06, h, c)
+        wb(a, e, z + h - fw, w - 2 * fw, 0.06, fw, c)
+        wb(a, e, z, w - 2 * fw, 0.06, fw * 1.4, c)
+        for i in range(1, cols):
+            wb(a - w / 2 + w * i / cols, e, z + fw, bar, 0.04, h - 2 * fw, c)
+        for j in range(1, rows):
+            wb(a, e, z + h * j / rows - bar / 2, w - 2 * fw, 0.04, bar, c)
+        r, d = 0.1, o + 0.14
+        if o < 0.2:
+            wb(a - w / 2 - r / 2, -0.02, z - 0.02, r, d, h + r + 0.02, self.reveal)
+            wb(a + w / 2 + r / 2, -0.02, z - 0.02, r, d, h + r + 0.02, self.reveal)
+            wb(a, -0.02, z + h, w, d, r, self.reveal)
+            wb(a, -0.02, z - 0.07, w + 2 * r + 0.06, d + 0.06, 0.06, "galv")
+            if self.reveal == "plankw" and not steel:   # carved boards of a timber house: a gable over, a skirt under
+                f = self._on_wall(axis, fixed, out)
+                t = [f(a - w / 2 - r - 0.08, d - 0.01, z + h + r), f(a + w / 2 + r + 0.08, d - 0.01, z + h + r), f(a, d - 0.01, z + h + r + 0.3)]
+                self._face(t[::-1] if (axis == "x") == (out > 0) else t, "plankw")
+                wb(a, -0.02, z + h + r, w + 2 * r + 0.2, d + 0.03, 0.05, "plankw")
+                wb(a, -0.02, z - 0.32, w + 2 * r - 0.05, d - 0.02, 0.25, "plankw")
+        return self
+
+    brickwork = None   # (colour, dark colour, top of the walls) while the walls of a hall are of brick, see interior.walls
 
     def windows(self, axis, fixed, a0, a1, z, h, n, gap=0.35, out=1, frame=True, c="framed"):
         """Row of framed windows with sills. axis 'x': wall at y=fixed. axis 'y': wall at x=fixed."""
         step = (a1 - a0) / n
+        brick = self.brickwork if self.cur.name == "shell" else None
+        if brick:
+            gap = max(gap, min(0.8, step * 0.34))
+            if z < 3.2:   # pillars between the windows carry the roof
+                for i in range(n + 1):
+                    self.wbox(axis, fixed, out, a0 + step * i, 0, 1.35, 0.44, 0.15, brick[2] - 1.75, brick[0], bottom=False)
         for i in range(n):
             m, w = a0 + step * (i + 0.5), step - gap
             self.pane(axis, fixed, out, m, z, w, h)
@@ -176,6 +223,8 @@ class Model(Core):
             for k in (-1, 1):
                 self.wbox(axis, fixed, out, m + k * (w / 2 + 0.03), -0.02, z - 0.06, 0.09, 0.1, h + 0.12, c, bottom=False)
             self.wbox(axis, fixed, out, m, -0.02, z + h, w + 0.14, 0.12, 0.09, c)
+            if brick:
+                self.wbox(axis, fixed, out, m, 0, z + h + 0.09, w + 0.2, 0.07, 0.26, brick[1])
             self.wbox(axis, fixed, out, m, -0.02, z - 0.12, w + 0.3, 0.2, 0.08, "concl")
         return self
 
@@ -202,12 +251,12 @@ class Model(Core):
             for s in (-1, 1):
                 wb(at + s * (w / 2 + 0.06), -0.02, z, 0.12, 0.14, h + 0.1, "framed")
             wb(at, -0.02, z + h, w + 0.24, 0.14, 0.12, "framed")
-            wb(at, 0, z, w, 0.05, h, "warn" if c == "warn" else "signal" if c in ("green", "blue") else "grey")
+            wb(at, 0, z, w, 0.05, h, "warn" if c == "warn" else "signal" if c == "blue" else "grey")
             wb(at + w * 0.36, 0.05, z + h * 0.45, 0.05, 0.08, 0.16, "steell")
             wb(at, 0, z + h + 0.35, w + 0.7, 0.9, 0.07, "framed")
             wb(at, 0, z, w + 0.5, 0.7, 0.06, "concl")
             return self.lamp(axis, fixed, out, at + w / 2 + 0.5, z + h * 0.95)
-        roll = {"dark": "rollerd", "green": "rollerg", "blue": "rollerb", "warn": "rollerd"}.get(c, "roller")
+        roll = {"dark": "rollerd", "green": "roller", "blue": "rollerb", "warn": "rollerd"}.get(c, "roller")   # no green gates (user, 2026-12-17)
         for s in (-1, 1):
             wb(at + s * (w / 2 + 0.1), -0.02, z, 0.22, 0.2, h + 0.15, "framed")
             x, y, zz = self._on_wall(axis, fixed, out)(at + s * (w / 2 + 0.5), 0.75, z)

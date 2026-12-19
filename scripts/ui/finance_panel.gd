@@ -2,7 +2,7 @@ class_name FinancePanel
 extends SidePanel
 ## Where the money came from and where it went, today and yesterday.
 
-const ORDER := ["Sales", "Bonuses", "Rewards", "Events", "Materials", "Wages", "Fuel", "Transport", "Maintenance", "Testing", "Research", "Penalties", "Construction", "Bailout"]
+const ORDER := ["Sales", "Bonuses", "Rewards", "Events", "Materials", "Wages", "Fuel", "Transport", "Vehicles", "Road repairs", "Maintenance", "Testing", "Research", "Penalties", "Construction", "Bailout"]
 
 
 func _init() -> void:
@@ -41,7 +41,7 @@ func _build() -> void:
 	for p: String in Defs.PRODUCT_ORDER:
 		if sim.unlock(p):
 			var r := UiKit.stat_row(Defs.PRODUCTS[p].name, Defs.money(sim.unit_price(p)))
-			r.add_child(UiKit.image(Defs.thumb(p), 30))
+			r.add_child(UiKit.pic(p, 30))
 			r.move_child(r.get_child(-1), 0)
 			add(r)
 	add(UiKit.para("Contracts pay more than this. Goods nobody ordered sell for 70%.", 14))

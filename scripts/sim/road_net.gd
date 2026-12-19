@@ -1,12 +1,12 @@
 class_name RoadNet
 extends RefCounted
-## The player's roads and the highway as one network. Roads are joined where their ends share a point.
+## The player's roads and the forest road (here "highway") as one network. It comes out of the west and ends at Geo.GATE; u counts the metres from there. Roads are joined where their ends share a point.
 ## Also works out the shape of every junction: which road goes straight on and how the corners are rounded.
 
 const STEP := 4.0
 const SAME := 1.0              ## ends this close are one junction
 const CORNER := 7.5            ## metres a corner reaches along both roads
-const SOUTH := Geo.HZ + 30.0   ## trucks leave the map in the south
+const AWAY := 250.0   ## here, along the forest road, lorries leave the map
 
 ## {pos, highway, main: [arm, arm] or [], arms: [{id, end, w, line, trim: [left, right]}], corners: [{a, b, run}]}
 ## The line of an arm starts at the junction. A run is the edge of the asphalt around one corner.
@@ -18,10 +18,10 @@ var _exit := 0
 
 static func highway() -> PackedVector2Array:
 	var out := PackedVector2Array()
-	var z := -Geo.HZ
-	while z <= SOUTH:
-		out.append(Vector2(Geo.road_x(z), z))
-		z += STEP
+	var u := 0.0
+	while u <= AWAY:
+		out.append(Geo.road_point(u))
+		u += STEP
 	return out
 
 
@@ -29,9 +29,13 @@ static func highway() -> PackedVector2Array:
 static func highway_at(p: Vector2) -> Vector2:
 	var l := PackedVector2Array()
 	for i in range(-12, 13):
-		l.append(Vector2(Geo.road_x(p.y + i * 2.0), p.y + i * 2.0))
-	var q := Geo.closest_on_line(p, l)
-	return Vector2(Geo.road_x(q.y), q.y)
+		l.append(Geo.road_point(maxf(Geo.road_u(p) + i * 2.0, 0.0)))
+	return Geo.road_point(Geo.road_u(Geo.closest_on_line(p, l)))
+
+
+## Metres along it from one point to another place on it.
+static func highway_on(p: Vector2, by: float) -> Vector2:
+	return Geo.road_point(maxf(Geo.road_u(p) + by, 0.0))
 
 
 # =================================================================== graph ==
@@ -47,11 +51,11 @@ func rebuild(roads: Dictionary, buildings := []) -> void:
 	var marks := []
 	for k in nodes.size():
 		if nodes[k].highway:
-			marks.append([nodes[k].pos.y, k])
+			marks.append([Geo.road_u(nodes[k].pos), k])
 	for p in highway():
-		if not marks.any(func(m: Array) -> bool: return m[1] < nodes.size() and absf(m[0] - p.y) < 1.5):
+		if not marks.any(func(m: Array) -> bool: return m[1] < nodes.size() and absf(m[0] - Geo.road_u(p)) < 1.5):
 			_star.add_point(id, p)
-			marks.append([p.y, id])
+			marks.append([Geo.road_u(p), id])
 			id += 1
 	marks.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
 	for i in range(1, marks.size()):
@@ -93,22 +97,22 @@ func _join(roads: Dictionary) -> void:
 # =============================================================== junctions ==
 func _shape(n: Dictionary, near: Array) -> void:
 	var arms: Array = n.arms
+	var last: bool = n.highway and Geo.road_u(n.pos) < 3.0   # here the forest road ends and the next one takes over
 	if n.highway:
-		for s: float in [-1.0, 1.0]:
+		for s: float in ([1.0] if last else [-1.0, 1.0]):
 			var l := PackedVector2Array()
 			for i in 26:
-				var z: float = n.pos.y + s * i * 2.0
-				l.append(Vector2(Geo.road_x(z), z))
+				l.append(Geo.road_point(Geo.road_u(n.pos) + s * i * 2.0))
 			arms.append({"id": 0, "end": int(s), "w": Geo.HIGHWAY_W - 0.7, "line": l, "trim": [0.0, 0.0]})
 	for a: Dictionary in arms:
 		a.angle = (Way.at(a.line, minf(9.0, Geo.length(a.line))) - n.pos).angle()
 	arms.sort_custom(func(x: Dictionary, y: Dictionary) -> bool: return x.angle < y.angle)
 	# the two arms that form the main road
-	var most := 2.6 if arms.size() > 2 else 1.9
+	var most := 2.6 if arms.size() > 2 else PI - SimLand.KINK - 0.02   # two roads at an angle have a corner of their own
 	for i in arms.size():
 		for k in i:
 			var t := absf(angle_difference(arms[i].angle, arms[k].angle))
-			if n.highway:
+			if n.highway and not last:
 				t = 4.0 if arms[i].id == 0 and arms[k].id == 0 else 0.0
 			if t > most:
 				most = t

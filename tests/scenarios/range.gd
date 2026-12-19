@@ -12,7 +12,7 @@ func run(tree: SceneTree) -> void:
 		var b := s.build(x[0], x[1], 0.2)
 		print(x[0], " ", b != null, " ", s.check_place(x[0], x[1], 0.2) if b == null else "")
 	var only := OS.get_environment("ONLY").split(",", false)
-	for p: String in ["rifle", "grenade", "howitzer", "spg", "apc", "tank", "corvette"]:
+	for p: String in ["rifle", "grenade", "howitzer", "spg", "apc", "tank"]:
 		if only.size() and not p in only: continue
 		var plan := s.plan_test(p)
 		print(p, " ", plan)

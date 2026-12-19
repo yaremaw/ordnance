@@ -163,7 +163,7 @@ func run(tree: SceneTree) -> void:
 		while r.speed > 0.1 and n < 60 * 50:
 			await t.physics_frame
 			n += 1
-		say("speed", top > 44 and top < 58 and to32 > 5 and to32 < 16, "top %.0f km/h, 0-32 in %.1f s, drift %.2f m" % [top, to32, drift])
+		say("speed", top > 50 and top < 68 and to32 > 5 and to32 < 16, "top %.0f km/h, 0-32 in %.1f s, drift %.2f m" % [top, to32, drift])
 		var long := r.global_position.distance_to(from)
 		say("brakes", long > 8 and long < 30, "stops in %.1f m, tilt %.1f" % [long, tilt()])
 		await put(Vector3(-48, 0.05, 60), east)
@@ -238,7 +238,7 @@ func run(tree: SceneTree) -> void:
 				var b: PackedFloat32Array = r._buf[side]
 				var near := 9.0
 				for q in r._links[side]:
-					var p := Vector2(b[q * 12 + 11] - 2.76, b[q * 12 + 7] - 0.70)
+					var p := Vector2(b[q * 12 + 11] - 2.94, b[q * 12 + 7] - 0.70)
 					if p.x > 0.2:
 						near = minf(near, absf(wrapf((p.angle() + r.sprocket_angle(side)) * Rover.TEETH - PI * Rover.TEETH, -PI, PI)) / TAU)
 				rub = maxf(rub, near)

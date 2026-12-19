@@ -1,9 +1,11 @@
 class_name Arena
 extends Node3D
 ## The solid world for soldiers, vehicles and shells. It exists only while somebody plays or drives a test.
-## Layers: 1 world, 2 vehicles, 4 soldiers, 8 targets.
+## Layers: 1 world, 2 vehicles, 4 soldiers, 8 targets, 16 limits.
 
 const NEAR := 95.0
+const REACH := 45.0     ## metres around the land where one can still walk and drive, between the last real trees
+const LIMITS := 16      ## layer of the walls that nobody sees
 
 static var _solids := {}
 static var _ground: ConcavePolygonShape3D
@@ -34,9 +36,15 @@ func setup(w: World) -> void:
 	land.set_meta("ground", true)
 	if _ground == null:
 		_ground = ConcavePolygonShape3D.new()
-		_ground.set_faces(_terrain_faces())
+		_ground.set_faces(w.land.faces(Geo.LAND.grow(REACH + 24.0)))
 	_add(land, _ground, Transform3D.IDENTITY)
+	var beds := ConcavePolygonShape3D.new()   # the roads lie higher than the land
+	var faces := w.roads.faces()
+	if not faces.is_empty():
+		beds.set_faces(faces)
+		_add(land, beds, Transform3D.IDENTITY)
 	add_child(land)
+	add_child(_limits())
 	_trunks = StaticBody3D.new()
 	_trunks.collision_layer = 1
 	_trunks.collision_mask = 0
@@ -59,33 +67,26 @@ static func _add(body: CollisionObject3D, shape: Shape3D, xf: Transform3D) -> Co
 	return c
 
 
-## Terrain within reach of the factory, in the same squares as the visible ground but regular.
-static func _terrain_faces() -> PackedVector3Array:
-	var xs := []
-	var x := -Geo.HX - 260.0
-	while x < 270.0:
-		xs.append(x)
-		x += 12.0 if x > 150.0 or x < -Geo.HX else 50.0
-	var zs := []
-	var z := -Geo.HZ - 250.0
-	while z < Geo.HZ + 260.0:
-		zs.append(z)
-		z += 12.0
-	var out := PackedVector3Array()
-	var h := []
-	for i in xs.size():
-		var col := PackedFloat32Array()
-		for j in zs.size():
-			col.append(Geo.height(xs[i], zs[j]))
-		h.append(col)
-	for i in xs.size() - 1:
-		for j in zs.size() - 1:
-			var a := Vector3(xs[i], h[i][j], zs[j])
-			var b := Vector3(xs[i + 1], h[i + 1][j], zs[j])
-			var c := Vector3(xs[i + 1], h[i + 1][j + 1], zs[j + 1])
-			var d := Vector3(xs[i], h[i][j + 1], zs[j + 1])
-			out.append_array([a, b, c, a, c, d])
-	return out
+## Walls that only soldiers and vehicles feel: around the country, and in the lake where it gets deep.
+static func _limits() -> StaticBody3D:
+	var body := StaticBody3D.new()
+	body.collision_layer = LIMITS
+	body.collision_mask = 0
+	var all := Geo.LAND.grow(REACH)
+	for w: Array in [[Vector3.RIGHT, all.position.x], [Vector3.LEFT, -all.end.x], [Vector3.BACK, all.position.y], [Vector3.FORWARD, -all.end.y]]:
+		var s := WorldBoundaryShape3D.new()
+		s.plane = Plane(w[0], w[1])
+		_add(body, s, Transform3D.IDENTITY)
+	var deep := PackedVector3Array()
+	for i in 480:
+		var p := Geo.lake_point(TAU * i / 480.0, -7.5)
+		var q := Geo.lake_point(TAU * (i + 1) / 480.0, -7.5)
+		deep.append_array([Geo.v3(p, -8), Geo.v3(q, -8), Geo.v3(q, 4), Geo.v3(p, -8), Geo.v3(q, 4), Geo.v3(p, 4)])
+	var lake := ConcavePolygonShape3D.new()
+	lake.backface_collision = true
+	lake.set_faces(deep)
+	_add(body, lake, Transform3D.IDENTITY)
+	return body
 
 
 ## Faces of a model without water and windows.
@@ -188,10 +189,10 @@ func _plant(at: Vector3) -> void:
 	var c0 := Vector2i((Geo.v2(at) / 10.0).floor())
 	for y in range(c0.y - 6, c0.y + 7):
 		for x in range(c0.x - 6, c0.x + 7):
-			for t: Array in world.land._trees.get(Vector2i(x, y), []):
-				if t[0].mesh == Models.mesh("bush"):
+			for t: FloraField.Plant in world.land.flora.plants.get(Vector2i(x, y), []):
+				if not FloraRules.KINDS[t.kind].has("stem"):   # a bush
 					continue
-				_add(_trunks, _trunk, Transform3D(Basis.IDENTITY, Vector3(t[2].x, 2.5, t[2].y))).set_meta("tree", t)
+				_add(_trunks, _trunk, Transform3D(Basis.IDENTITY, Vector3(t.p.x, Geo.surface(t.p) + 2.4, t.p.y))).set_meta("tree", t)
 
 
 ## A heavy vehicle pushes over the trees in its way. Returns where one fell.
@@ -204,15 +205,12 @@ func fell(r: Rover) -> Array:
 		var p := c.position
 		if Vector2(p.x - ahead.x, p.z - ahead.z).length() > 2.1:
 			continue
-		var t: Array = c.get_meta("tree")
-		var mm: MultiMesh = t[0]
-		var xf := mm.get_instance_transform(t[1])
-		mm.set_instance_transform(t[1], Transform3D(Basis().scaled(Vector3.ZERO), Vector3(0, -50, 0)))
-		world.land._trees[Vector2i((t[2] / 10.0).floor())].erase(t)
+		var t: FloraField.Plant = c.get_meta("tree")
+		var xf := world.land.flora.transform_of(t)
+		var mi := world.land.flora.single(t)
+		world.land.flora.take(t)
 		_trunks.remove_child(c)
 		c.queue_free()
-		var mi := MeshInstance3D.new()
-		mi.mesh = mm.mesh
 		mi.transform = xf
 		add_child(mi)
 		var dir := (-r.global_basis.z * signf(r.speed) + r.global_basis.x * randf_range(-0.4, 0.4)).normalized()
@@ -223,5 +221,5 @@ func fell(r: Rover) -> Array:
 		tw.tween_property(mi, "position:y", -2.5, 6.0).set_delay(20.0)
 		tw.tween_callback(mi.queue_free)
 		r.apply_central_impulse(-r.linear_velocity * minf(r.mass * 0.12, 3500.0))
-		out.append(Vector3(t[2].x, 0.5, t[2].y))
+		out.append(Vector3(t.p.x, Geo.surface(t.p) + 0.5, t.p.y))
 	return out

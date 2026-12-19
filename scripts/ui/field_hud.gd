@@ -23,30 +23,32 @@ func setup(f: FieldMode) -> void:
 	theme = UiKit.theme()
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_name = UiKit.label("", 15, UiKit.INK2)
-	_big = UiKit.label("", 30, UiKit.INK, true, 600)
-	_small = UiKit.label("", 15, UiKit.INK2)
-	_bar = UiKit.bar(1.0, 6)
-	_extra = UiKit.label("", 15, UiKit.INK, false, 600)
+	_name = UiKit.label("", 15, UiKit.CREAM2)
+	_big = UiKit.label("", 30, UiKit.CREAM, true, 600)
+	_small = UiKit.label("", 15, UiKit.CREAM2)
+	_bar = UiKit.bar(1.0, 6, UiKit.LAMP_WARN)
+	_bar.add_theme_stylebox_override("background", UiKit.box(UiKit.DEEP, 1, 0, UiKit.LINE, Vector4.ZERO))
+	_extra = UiKit.label("", 15, UiKit.CREAM, false, 600)
 	for l: Label in [_small, _extra]:
 		l.size_flags_vertical = Control.SIZE_SHRINK_END
-	var card := UiKit.panel(UiKit.col([_name, UiKit.row([_big, _small, UiKit.spacer(), _extra], 8), _bar], 4))
+	var card := UiKit.panel(UiKit.col([_name, UiKit.row([_big, _small, UiKit.spacer(), _extra], 8), _bar], 4), "Plate")
+	card.add_theme_stylebox_override("panel", UiKit.surface("plate", 36, 14, Vector4(26, 12, 26, 14)))
 	card.custom_minimum_size.x = 340
 	_corner(card, Control.PRESET_BOTTOM_RIGHT)
-	_score = UiKit.label("", 15, UiKit.INK, false, 600)
-	var out := UiKit.button("Leave field", field.quit, "", "exit", "Back to the factory (Esc)")
+	_score = UiKit.label("", 15, UiKit.CREAM, false, 600)
+	var out := UiKit.button("Leave field", field.quit, "Key", "exit", "Back to the factory (Esc)")
 	out.focus_mode = Control.FOCUS_NONE
-	var top := UiKit.panel(UiKit.row([UiKit.icon("range", 20, UiKit.INK2), _score, UiKit.spacer(8, 1), out], 10))
+	var top := UiKit.panel(UiKit.row([UiKit.icon("range", 20, UiKit.CREAM2), _score, UiKit.spacer(8, 1), out], 10), "Plate")
 	top.mouse_filter = Control.MOUSE_FILTER_STOP
 	add_child(top)
 	top.position = Vector2(16, 16)
 	top.reset_size.call_deferred()
-	_keys = UiKit.label("", 14, Color("eef1ee"))
+	_keys = UiKit.label("", 14, UiKit.CREAM)
 	var keys := UiKit.panel(_keys, "Toast")
 	keys.modulate.a = 0.85
 	keys.visible = Settings.v.hints
 	_corner(keys, Control.PRESET_BOTTOM_LEFT)
-	_enter = UiKit.label("", 15, Color("f1f3f0"), false, 600)
+	_enter = UiKit.label("", 15, UiKit.CREAM, false, 600)
 	_enter_box = UiKit.panel(_enter, "Toast")
 	UiKit.mute(_enter_box)
 	_enter_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -130,7 +132,7 @@ func _process(dt: float) -> void:
 		_bar.value = 1.0 - s.reload / s.reload_time if s.reload > 0.0 else float(s.ammo) / Trooper.MAG
 		alarm = s.reload <= 0.0 and s.jammed
 		_extra.text = "Reloading" if s.reload > 0.0 else ("Jammed, press R" if s.jammed else "Grenades %d" % s.grenades)
-	_extra.add_theme_color_override("font_color", UiKit.BAD if alarm else UiKit.INK)
+	_extra.add_theme_color_override("font_color", UiKit.LAMP_BAD if alarm else UiKit.CREAM)
 	var near := field._near
 	_enter_box.visible = near != null and r == null
 	if _enter_box.visible:

@@ -1,5 +1,5 @@
 extends "res://tests/scenarios/late.gd"
-## A look into every hall, all of them supplied. VIEWS=foundry,shipyard limits it, NEAR=1 moves closer.
+## A look into every hall, all of them supplied. VIEWS=foundry,munitions limits it, NEAR=1 moves closer.
 
 
 func run(tree: SceneTree) -> void:
@@ -17,7 +17,7 @@ func run(tree: SceneTree) -> void:
 			b.progress = 0.4
 			b.working = true
 	for b: Building in Game.sim.buildings.values():
-		if seen.has(b.def_id) or not PlantView.halls().has(b.def_id) or (only.size() and not only.has(b.def_id)):
+		if seen.has(b.def_id) or not HallFloor.halls().has(b.def_id) or (only.size() and not only.has(b.def_id)):
 			continue
 		seen[b.def_id] = true
 		var size: float = maxf(b.half.x, b.half.y)

@@ -19,8 +19,10 @@ static func write(s: Sim, path: String) -> void:
 		d.pylons.append([p.pos.x, p.pos.y])
 	for z: PackedVector2Array in s.zones.values():
 		d.zones.append(l.call(z))
-	for i in 89:
-		d.coast.append([Geo.coast_x(-220 + i * 5), -220 + i * 5])
+	for i in 181:
+		var p := Geo.LAKE + Vector2.from_angle(i * TAU / 180.0) * Geo.lake_r(i * TAU / 180.0)
+		d.coast.append([p.x, p.y])
+	for i in 220:
 		d.rail.append([-300 + i * 6, Geo.rail_z(-300 + i * 6)])
 	var f := FileAccess.open(path, FileAccess.WRITE)
 	f.store_string(JSON.stringify(d))

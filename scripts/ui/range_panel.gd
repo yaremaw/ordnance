@@ -48,7 +48,7 @@ func _build() -> void:
 	for t: String in Defs.PRODUCT_ORDER:
 		if sim.unlock(t):
 			var runs := int(sim.tests_done.get(t, 0))
-			var head := UiKit.row([UiKit.image(Defs.thumb(t), 40), UiKit.label(Defs.PRODUCTS[t].name, 15, UiKit.INK, false, 600), UiKit.spacer()])
+			var head := UiKit.row([UiKit.pic(t, 40), UiKit.label(Defs.PRODUCTS[t].name, 15, UiKit.INK, false, 600), UiKit.spacer()])
 			if sim.models[t].draft != sim.models[t].cert:
 				head.add_child(UiKit.tag("Improved", UiKit.WARN))
 			elif runs > 0:

@@ -2,20 +2,12 @@ class_name World
 extends Node3D
 ## Shows a Sim in 3D. Reads the simulation, never changes it.
 
-## position and width of the plume
-const CHIMNEYS := {
-	"foundry": [[Vector3(-18, 27.6, -15.6), 5.0], [Vector3(-9.6, 27.6, -15.6), 5.0]],
-	"power_plant": [[Vector3(8.4, 38.4, -12), 7.0], [Vector3(17.2, 8.8, -11.6), 4.0], [Vector3(22, 8.8, -3.2), 4.0]],
-	"small_arms": [[Vector3(15.8, 13.4, -11.2), 2.2]], "chem_plant": [[Vector3(-10.5, 27.6, -11), 2.6]],
-}
 const STATUS := {
 	"no_power": ["power", Color("c8392b")], "no_workers": ["workers", Color("c8392b")], "no_input": ["box", Color("c98a12")],
 	"no_road": ["road", Color("c8392b")], "no_money": ["money", Color("c8392b")], "paused": ["pause", Color("6c7680")],
-	"broken": ["wrench", Color("c8392b")],
+	"broken": ["wrench", Color("c8392b")], "no_modules": ["production", Color("c8392b")], "no_plant": ["production", Color("c98a12")],
 }
 const WALKERS := 48
-const SHIP_SCALE := 1.5    ## ships on the slip and at sea
-const SLIP_Y := 0.6        ## keel of a ship on the blocks
 
 var sim: Sim
 var land: Landscape
@@ -23,18 +15,21 @@ var camera: OrbitCamera
 var fleet: FleetView     ## vehicles inside the plant
 var yard: YardView       ## loading bays and section signs
 var _yard_time := 0.0
+var _hall_time := 0.0
+var _round := 0
 var show_status := true
 var cutaway := 0         ## roofs: 0 open when the camera is near, 1 always open, 2 always closed
 var field: FieldMode      ## somebody plays on the ground
 var quiet := false        ## home screen: no sounds, no money labels
 var selected := 0
-var _views := {}       ## building id -> {b, node, aabb, smoke, spin, badge, status, since, hull, hull_key}
-var _movers := {}      ## mover id -> {node, m}
+var _views := {}       ## building id -> {b, node, aabb, smoke, spin, badge, status, since}
 var roads: RoadView
 var _cables: Node3D
 var _fence: Node3D
-var _train: Node3D
-var _train_key := ""
+var rail: RailView
+var tracks: TrackView   ## the works railway of the player
+var _floor_time := 0.0
+var heavy: HeavyView
 var _people: MultiMesh
 var _walkers := []
 var _pads := {}            ## building id -> grounds of its loading bays
@@ -42,10 +37,10 @@ var _marker: MeshInstance3D
 var _wear_dirty := true
 var _roads_dirty := true
 var _lamps_dirty := false
-var _wear_new := []        ## what was added since the ground was last marked
 var _cables_dirty := true
+var _pipes_dirty := true
+var pipes := PipeView.new()
 var _show: RangeShow
-var _clip_mats := {}
 static var _dot: Texture2D
 
 
@@ -59,7 +54,14 @@ func _init() -> void:
 	fleet = FleetView.new()
 	add_child(fleet)
 	yard = YardView.new()
+	rail = RailView.new()
+	add_child(rail)
+	tracks = TrackView.new()
+	add_child(tracks)
+	heavy = HeavyView.new()
+	add_child(heavy)
 	add_child(yard)
+	add_child(pipes)
 
 
 func attach(s: Sim) -> void:
@@ -69,15 +71,14 @@ func attach(s: Sim) -> void:
 	s.power_changed.connect(func() -> void:
 		_cables_dirty = true
 		_lamps_dirty = true)
-	s.roads_changed.connect(func(lines: Array, added: bool) -> void:
+	s.roads_changed.connect(func(_lines: Array, _added: bool) -> void:
 		_roads_dirty = true
-		if added:
-			_wear_new.append_array(lines.map(Landscape.road_wear))
-		else:
-			_wear_dirty = true)
+		_wear_dirty = true)
+	s.pipes_changed.connect(func() -> void: _pipes_dirty = true)
+	s.building_changed.connect(func(b: Building) -> void:
+		if _views.has(b.id):
+			dress(_views[b.id].node, b))
 	s.zone_changed.connect(func(_i: int) -> void: _build_fence())
-	s.mover_added.connect(_on_mover_added)
-	s.mover_removed.connect(_on_mover_removed)
 	s.transport.bays_changed.connect(func() -> void:
 		_roads_dirty = true
 		_wear_dirty = true
@@ -88,10 +89,17 @@ func attach(s: Sim) -> void:
 	s.test_finished.connect(func(_r: Dictionary) -> void: _end_show())
 	fleet.attach(self)
 	yard.attach(self, fleet)
+	heavy.attach(self, fleet)
+	rail.attach(self)
+	tracks.attach(self)
+	s.rail.changed.connect(func() -> void: _wear_dirty = true)
 	for b: Building in s.buildings.values():
 		_add_view(b, false)
-	for m: Dictionary in s.movers.values():
-		_on_mover_added(m)
+	s.building_added.connect(func(b: Building) -> void:
+		if b.role == "rail_station":
+			land.show_railway())
+	if s.count_def("rail_station"):
+		land.show_railway()
 	_build_fence()
 	_build_people()
 	if not s.test.is_empty():
@@ -113,20 +121,24 @@ func _add_view(b: Building, animate: bool) -> void:
 	n.scale = Vector3.ONE * scale_of(b.def_id)
 	add_child(n)
 	var v := {"b": b, "node": n, "aabb": Models.aabb(n), "smoke": [], "spin": n.find_child("dish"), "badge": null,
-		"status": "", "since": 0.0, "hull": null, "hull_key": "", "plant": null, "parked": []}
-	if PlantView.halls().has(b.def_id):
+		"status": "", "since": 0.0, "plant": null, "parked": []}
+	if HallFloor.halls().has(b.def_id):
 		v.plant = PlantView.new()
 		v.plant.setup(b, n)
 	else:
 		Models.simple_shadow(n, b.def_id)
-	for p: Array in CHIMNEYS.get(b.def_id, []):
-		var dark := b.def_id == "foundry"
-		v.smoke.append(Fx.chimney(n, p[0], Color(0.5, 0.49, 0.48) if dark else Color(0.86, 0.87, 0.89), p[1]))
-	if b.def.cat != "range" and b.def_id != "hq":
+	Models.coarse(n)
+	land.flora.garden(n, HallFloor.halls().get(b.def_id, []).filter(func(e: Dictionary) -> bool: return e.k == "plant"))
+	dress(n, b)
+	for e: Dictionary in HallFloor.halls().get(b.def_id, []):   # the models say where their chimneys are
+		if e.k == "smoke":
+			var col := Color(0.9, 0.91, 0.92) if e.has("steam") else Color(0.5, 0.49, 0.48) if b.role == "foundry" else Color(0.74, 0.74, 0.75)
+			v.smoke.append(Fx.chimney(n, Vector3(e.p[0], e.p[1], e.p[2]), col, float(e.r) * 1.7))
+	if b.def.cat != "range" and b.role != "hq":
 		v.badge = _badge(n, v.aabb.end.y + 3.5)
 	_views[b.id] = v
 	land.clear_building(b)
-	_wear_new.append(b)
+	_wear_dirty = true
 	_roads_dirty = true
 	_cables_dirty = true
 	if animate:
@@ -135,6 +147,24 @@ func _add_view(b: Building, animate: bool) -> void:
 		var tw := n.create_tween()
 		tw.tween_property(n, "scale", full, 0.45).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 		Fx.dust(self, b.center(), maxf(b.half.x, b.half.y) * 1.1)
+
+
+## Shows what has been added to a building: its modernisations instead of the lawns they stand on, and the marks of its level.
+static func dress(n: Node3D, b: Building) -> void:
+	var parts := n.get_children()
+	for p: Node in n.get_children():   # the parts of a model are one level further down than what the game adds
+		if not p is PlantView:
+			parts.append_array(p.get_children())
+	for p: Node in parts:
+		if not p is Node3D:
+			continue
+		var k := String(p.name)
+		if k.begins_with("refit_"):
+			p.visible = k.substr(6) in b.refits
+		elif p.has_meta("bare"):
+			p.visible = not p.get_meta("bare") in b.refits
+		elif k == "lv2" or k == "lv3":
+			p.visible = b.level >= int(k[2]) and not p.get_meta("lifted", false)
 
 
 static func dot_texture() -> Texture2D:
@@ -198,7 +228,7 @@ func _update_views(dt: float, k: float) -> void:
 			v.since = 0.0
 		v.since += dt
 		if v.badge:
-			var on: bool = show_status and field == null and STATUS.has(st) and v.since > (8.0 if st == "no_input" else 1.5)
+			var on: bool = show_status and field == null and STATUS.has(st) and v.since > (30.0 if st == "no_input" else 1.5)
 			if on and not v.badge.visible:
 				v.badge.get_node("disc").modulate = STATUS[st][1]
 				v.badge.get_node("icon").texture = Defs.icon(STATUS[st][0])
@@ -209,53 +239,10 @@ func _update_views(dt: float, k: float) -> void:
 			p.visible = busy or (p.visible and v.since < 4.0)
 		if v.plant:
 			var far := b.distance(Geo.v2(field._pos if field else camera.target))
-			v.plant.want = far < 1.5 if field else cutaway == 1 or selected == id or (cutaway == 0 and camera.dist < (135.0 if v.plant.want else 120.0) and far < camera.dist * 0.75 + (14.0 if v.plant.want else 4.0))
+			v.plant.want = far < 1.5 if field else cutaway == 1 or selected == id or (cutaway == 0 and camera.dist < (64.0 if v.plant.want else 55.0) and far < camera.dist * 0.6 + (10.0 if v.plant.want else 4.0))   # only close up (user, 2026-12-17)
 			v.plant.update(dt, k, camera.dist < 240.0 and far < 220.0)
 		if v.spin and busy:
 			v.spin.rotate_y(dt * 0.8)
-		if b.def_id == "shipyard":
-			_update_hull(v, b)
-
-
-## The ship on the slip is revealed from stern to bow as the work goes on.
-func _update_hull(v: Dictionary, b: Building) -> void:
-	var done := b.count(b.product_key()) > 0
-	var want := b.product_key() if (b.working or done) else ""
-	if v.hull_key != want:
-		v.hull_key = want
-		if v.hull:
-			v.hull.queue_free()
-			v.hull = null
-		if want != "":
-			var s := Models.make(b.recipe)
-			for mi: MeshInstance3D in s.find_children("*", "MeshInstance3D", true, false):
-				for i in mi.mesh.get_surface_count():
-					mi.set_surface_override_material(i, _clip(mi.mesh.surface_get_material(i), b.spec))
-			s.rotation.y = -PI / 2
-			s.scale = Vector3.ONE * SHIP_SCALE
-			s.position = Vector3(15, SLIP_Y, 0)
-			v.node.add_child(s)
-			v.hull = s
-	if v.hull:
-		var l := (20.0 if b.recipe == "patrol_boat" else 34.0) * SHIP_SCALE
-		var cut := l if done else -l * 0.5 + l * b.progress
-		var n: Vector3 = v.node.global_basis.x.normalized()
-		var d: float = n.dot(v.node.global_transform * Vector3(15, 0, 0)) + cut * v.node.scale.x
-		for m: ShaderMaterial in _clip_mats.values():
-			m.set_shader_parameter("clip", Vector4(n.x, n.y, n.z, d))
-
-
-func _clip(src: Material, spec: String) -> ShaderMaterial:
-	var painted := src == Models.paint("")
-	var k := "p" + spec if painted else "b"
-	if not _clip_mats.has(k):
-		var m: ShaderMaterial = (Models.paint(spec if spec else "#8f9ca3") if painted else Models.body).duplicate()
-		var sh := Shader.new()
-		sh.code = Models.body.shader.code.replace("//CLIPCODE", "if (dot((INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xyz, clip.xyz) > clip.w) discard;") \
-			.replace("shader_type spatial;", "shader_type spatial;\nrender_mode cull_disabled;")
-		m.shader = sh
-		_clip_mats[k] = m
-	return _clip_mats[k]
 
 
 func select(id: int) -> void:
@@ -283,9 +270,9 @@ static func outline(p: PackedVector2Array, col: Color, w := 0.35) -> MeshInstanc
 	return mi
 
 
-## Offices and flats use smaller models than the halls.
-static func scale_of(def_id: String) -> float:
-	return 1.25 if def_id in ["hq", "housing", "canteen", "design_bureau"] else 1.0
+## Every model has its real size now.
+static func scale_of(_def_id: String) -> float:
+	return 1.0
 
 
 ## Building under the mouse: tests real heights, so roofs can be clicked.
@@ -395,14 +382,14 @@ func _build_fence() -> void:
 	_fence = Node3D.new()
 	add_child(_fence)
 	var z: PackedVector2Array = sim.zones.values()[0]
-	var hq := sim.first_of("hq")
-	var home := hq.pos if hq else Vector2(Geo.road_x(0), 0)
+	var hq := sim.first_role("hq")
+	var home := hq.pos if hq else Geo.GLADE
 	# the gate goes into the side that faces the plant
 	var gate := Vector2.ZERO
 	var best := INF
 	for i in z.size():
 		var m := (z[i] + z[(i + 1) % z.size()]) * 0.5
-		if z[i].distance_to(z[(i + 1) % z.size()]) > 14.0 and Geo.shore(m) > 12.0 and m.distance_to(home) < best:
+		if z[i].distance_to(z[(i + 1) % z.size()]) > 14.0 and Geo.shore(m) > 12.0 and Geo.hill(m) > 6.0 and m.distance_to(home) < best:
 			best = m.distance_to(home)
 			gate = m
 	var xfs := []
@@ -414,7 +401,7 @@ func _build_fence() -> void:
 		var l := a.distance_to(b) / n
 		for k in n:
 			var p := a + d * l * (k + 0.5)
-			if Geo.shore(p) < 8.0 or p.distance_to(gate) < 3.2:
+			if Geo.is_rough(p, 1.0) or p.distance_to(gate) < 3.2:
 				continue
 			xfs.append(Transform3D(Basis(Vector3.UP, -d.angle()) * Basis().scaled(Vector3(l / 4.0, 1, 1)), Geo.v3(p)))
 	Models.multi("fence", xfs, _fence, false)
@@ -431,71 +418,39 @@ func _build_fence() -> void:
 			_fence.add_child(g)
 
 
-# ================================================================== movers ==
-## Ships leave the slip on their own keel. Everything on wheels is drawn by FleetView.
-func _on_mover_added(m: Dictionary) -> void:
-	var spec := Defs.spec_of(m.key)
-	var n := Models.make(Defs.base_of(m.key), spec if spec else "#8f9ca3")
-	n.scale = Vector3.ONE * SHIP_SCALE
-	add_child(n)
-	_movers[m.id] = {"node": n, "m": m}
-	_place_mover(_movers[m.id], 100.0)
-
-
-func _on_mover_removed(id: int) -> void:
-	if _movers.has(id):
-		_movers[id].node.queue_free()
-		_movers.erase(id)
-
-
-func _place_mover(v: Dictionary, dt: float) -> void:
-	var m: Dictionary = v.m
-	var r := RangeShow.along_path(m.pts, (m.s + sim.frac * m.speed) / maxf(0.1, m.len))
-	var n: Node3D = v.node
-	n.rotation.y = lerp_angle(n.rotation.y, atan2(-r[1].x, -r[1].z), minf(1.0, dt * 0.6 * maxf(1.0, Game.time_scale())))
-	n.position = r[0] + Vector3(0, lerpf(SLIP_Y, -1.0, smoothstep(0.0, 45.0, m.s)), 0)
-
-
-func _update_train() -> void:
-	var t: Dictionary = sim.train
-	var st := sim.first_of("rail_station")
-	if st == null or t.state == "away":
-		if _train:
-			_train.queue_free()
-			_train = null
-			_train_key = ""
-		return
-	var key := "%d %s" % [st.level, t.cargo]
-	if key != _train_key:
-		_train_key = key
-		if _train:
-			_train.queue_free()
-		_train = Node3D.new()
-		add_child(_train)
-		_couple("locomotive", 0.0)
-		var spec: Dictionary = Defs.TRAINS[st.level - 1]
-		var loads := []
-		for k: String in t.cargo:
-			var heavy: bool = Defs.PRODUCTS[Defs.base_of(k)].ship == "heavy"
-			for i in (int(t.cargo[k]) if heavy else ceili(float(t.cargo[k]) / spec.cap)):
-				loads.append(k if heavy else "")
-		for i in int(spec.wagons):
-			var x := -13.6 - i * 12.6
-			var flat: bool = loads[i] != "" if i < loads.size() else i % 2 == 0
-			_couple("flatcar" if flat else "boxcar", x)
-			if flat and i < loads.size():
-				_couple(Defs.base_of(loads[i]), x, 1.2, Defs.spec_of(loads[i]))
-	for w: Node3D in _train.get_children():  # every wagon follows the curve of the track
-		var x: float = t.x + float(w.get_meta("x"))
-		w.position = Vector3(x, 0.45 + float(w.get_meta("y")), Geo.rail_z(x))
-		w.rotation.y = -Geo.rail_dir(x).angle() - PI / 2
-
-
-func _couple(id: String, x: float, y := 0.0, spec := "") -> void:
-	var n := Models.make(id, spec)
-	n.set_meta("x", x)
-	n.set_meta("y", y)
-	_train.add_child(n)
+## Forklifts at work in the houses near the camera. They come out to the bays, so they work under a closed roof too.
+func _update_floors(k: float) -> void:
+	FloorMap.sweep()
+	_floor_time += k
+	_round += 1
+	var fresh := false   # the map of a floor takes some milliseconds, so one hall in each picture
+	var target := Geo.v2(field._pos if field else camera.target)
+	for id: int in _views:
+		var v: Dictionary = _views[id]
+		var b: Building = v.b
+		if v.plant == null or not HallFloor.useful(b.def_id):
+			continue
+		var on: bool = b.distance(target) < 90.0 and (field != null or camera.dist < 150.0)
+		if not on:
+			if yard.floors.has(id):
+				yard.floors[id].clear()
+				yard.floors.erase(id)
+			continue
+		if not yard.floors.has(id) or yard.floors[id].is_old():
+			if fresh:
+				continue
+			fresh = true
+		if not yard.floors.has(id):
+			yard.floors[id] = FloorView.new(b, fleet, yard)
+		var f: FloorView = yard.floors[id]
+		f.rest += k
+		if f.rest < 0.3 and not fleet.sees(Geo.v2(b.center()), b.half.length() + 8.0):   # nobody sees it: now and then is enough
+			continue
+		if camera.dist > 115.0 and field == null and (_round + id) % 2 and f.is_settled():   # from afar every second time
+			f.draw()
+			continue
+		f.update(f.rest, _floor_time)
+		f.rest = 0.0
 
 
 func _on_sold(pos: Vector3, amount: float) -> void:
@@ -513,7 +468,7 @@ func _on_sold(pos: Vector3, amount: float) -> void:
 	l.no_depth_test = true
 	l.fixed_size = true
 	l.pixel_size = 0.0006
-	l.position = Vector3(clampf(pos.x, -Geo.HX + 10, Geo.HX - 10), 8, clampf(pos.z, -Geo.HZ + 10, Geo.HZ - 10))
+	l.position = Geo.v3(Geo.v2(pos).clamp(Geo.LAND.position + Vector2.ONE * 10.0, Geo.LAND.end - Vector2.ONE * 10.0), 8)
 	add_child(l)
 	var tw := l.create_tween().set_parallel()
 	tw.tween_property(l, "position:y", 18.0, 2.2)
@@ -543,14 +498,20 @@ func _in_bay(b: Building, p: Vector3) -> bool:
 
 
 ## Workers stroll around the buildings that employ them.
-func _update_people(dt: float) -> void:
+func _update_people(step: float) -> void:
 	var homes := []
 	for b: Building in sim.buildings.values():
-		if b.staffed > 0 and b.def_id != "shipyard":
+		if b.staffed > 0:
 			homes.append(b)
 	var n := mini(WALKERS, sim.busy_workers / 2)
+	var turns := 2 if camera.dist > 60.0 and field == null else 1   # from a little farther away half of them in each picture
 	for i in WALKERS:
 		var w: Dictionary = _walkers[i]
+		w.rest = w.get("rest", 0.0) + step
+		if turns == 2 and (Engine.get_process_frames() + i) % 2:
+			continue
+		var dt: float = w.rest
+		w.rest = 0.0
 		if i >= n or homes.is_empty():
 			_people.set_instance_transform(i, HIDDEN)
 			continue
@@ -639,6 +600,11 @@ func watch_test() -> void:
 
 
 # ==================================================================== frame ==
+## For whoever changes what the ground looks like, for instance Landscape.keep_off.
+func ground_changed() -> void:
+	_wear_dirty = true
+
+
 ## Brings the picture up to date after building, one job per picture so that it does not stutter.
 func _catch_up() -> void:
 	if _roads_dirty:
@@ -647,17 +613,18 @@ func _catch_up() -> void:
 			return
 		_roads_dirty = false
 		_lamps_dirty = true
+		_pipes_dirty = true
 		roads.build(self)
 	elif _cables_dirty:
 		_cables_dirty = false
 		_build_cables()
+		_pipes_dirty = true
+	elif _pipes_dirty:   # they climb over roads and bays, so these come first
+		_pipes_dirty = false
+		pipes.build(self)
 	elif _wear_dirty:
 		_wear_dirty = false
-		_wear_new.clear()
 		land.update_wear(sim)
-	elif not _wear_new.is_empty():
-		land.add_wear(_wear_new)
-		_wear_new.clear()
 	elif _lamps_dirty:   # posts make room for loading bays and pylons
 		_lamps_dirty = false
 		roads.place_lamps()
@@ -671,16 +638,30 @@ func _process(dt: float) -> void:
 	var k := dt * (Game.time_scale() if Game.sim == sim else 1.0)
 	_catch_up()
 	_update_views(dt, k)
-	for v: Dictionary in _movers.values():
-		_place_mover(v, dt)
-	_update_train()
+	rail.update(k)
+	tracks.update(k)
 	_yard_time += k
+	_hall_time += k
 	if fleet.due():
+		var turn := fleet.turn()
 		fleet.begin()
+		yard.refresh()
 		fleet.update()
-		yard.update(_yard_time)
-		fleet.finish()
-		_yard_time = 0.0
+		if not fleet.mark(0):
+			turn = FleetView.EVERYTHING
+		if turn == FleetView.BAYS:
+			fleet.jump(1)
+		else:
+			_update_floors(_hall_time)   # what they put down or take away is drawn by the bays in the same picture
+			_hall_time = 0.0
+			if not fleet.mark(1):
+				turn = FleetView.EVERYTHING
+		if turn != FleetView.HALLS:
+			heavy.update(_yard_time)   # the crane lifts a gun off its platform before the platforms are drawn
+			yard.update(_yard_time)
+			fleet.mark(2)
+			fleet.finish()
+			_yard_time = 0.0
 	_update_people(k)
 	if _follow.is_finite():
 		if _show == null or _show._rover == null or camera.target.distance_to(_follow) > 0.01:
@@ -692,9 +673,12 @@ func _process(dt: float) -> void:
 			_follow = camera.target
 	if field:   # fixed, or shadows and grass would crawl whenever the view zooms for aiming
 		land.set_shadow_reach(62.0 if field.seat else 38.0, 75.0)
-		land.set_focus(camera.target, 60.0 if field.seat else 30.0)
 	else:
 		land.set_shadow_reach(camera.dist)
-		land.set_focus(camera.target, camera.dist)
+	land.set_focus(camera.global_position)
 	Sfx.loop_level("ambient", clampf(camera.dist / 260.0, 0.25, 0.8))
 	Sfx.loop_level("factory", clampf(1.1 - camera.dist / 130.0, 0.0, 0.7) if sim.busy_workers > 0 and k > 0.0 else 0.0)
+
+
+func _exit_tree() -> void:
+	FloorMap.finish_all()

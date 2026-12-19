@@ -3,23 +3,26 @@ extends RefCounted
 ## Drawing roads: three shapes, guides that catch the mouse, a preview of the finished road, undo.
 ## Tools passes the mouse on; the rules are in SimLand.plan_road.
 
-signal changed                    ## another shape or guides on/off, for the buttons
+signal changed                    ## another shape, surface or guides on/off, for the buttons
 
-enum { STRAIGHT, CURVE, FLOW }
+enum { STRAIGHT, CURVE, FLOW, PAVE }
 const SHAPES := [
 	["Straight", "road_straight", "Two clicks: start and end"],
 	["Curve", "road_curve", "Three clicks: start, bend, end"],
 	["Flowing", "road_flow", "Every piece goes on smoothly from the last one"],
+	["Replace", "road_pave", "Click a road to give it the chosen surface"],
 ]
 const HELP := [
 	"Click the start, then the end. Keep clicking to go on.",
 	"Click the start, then where the road bends, then the end.",
 	"Click along the way. Each piece carries on smoothly from the last one.",
+	"Click a road to lay the chosen surface on it. Half the price of the old one is taken off.",
 ]
 const KEYS := "  C changes the shape, Shift switches the guides off, Ctrl+Z takes back."
 const GUIDE := Color(1, 1, 1, 0.5)
 
 static var shape := STRAIGHT
+static var kind := "gravel"  ## surface of new roads
 static var guides := true
 
 var tools: Tools
@@ -36,9 +39,21 @@ func _init(t: Tools) -> void:
 	sim = t.sim
 
 
+static func help() -> String:
+	return "%s: %s\n%s%s" % [Defs.ROADS[kind].name, Defs.ROADS[kind].desc, HELP[shape], KEYS]
+
+
 func set_shape(i: int) -> void:
 	shape = i
 	bend = Vector2.INF
+	if i == PAVE:
+		start = {}
+	changed.emit()
+	tools.redraw()
+
+
+func set_kind(k: String) -> void:
+	kind = k
 	changed.emit()
 	tools.redraw()
 
@@ -89,6 +104,8 @@ func undo() -> void:
 func press() -> void:
 	if not aim.get("ok", false):
 		Sfx.play("error", 0.6)
+	elif shape == PAVE:
+		_pave(aim.road)
 	elif start.is_empty():
 		start = _begin(aim.pos)
 		Sfx.play("click")
@@ -102,12 +119,29 @@ func press() -> void:
 		_build()
 
 
-func _build() -> void:
-	var before := {}
+func _before() -> Dictionary:
+	var out := {}
 	for id: int in sim.roads:
-		before[id] = sim.roads[id].duplicate()
+		out[id] = sim.roads[id].duplicate()
+	return out
+
+
+func _pave(id: int) -> void:
+	var before := _before()
+	var cost := sim.repave_cost(id, kind)
+	if not sim.repave(id, kind):
+		Sfx.play("error", 0.6)
+		return
+	_undo.append([before, cost])
+	Sfx.play("place", 0.7)
+	tools.world.roads.flash(sim.roads[id].pts)
+	changed.emit()
+
+
+func _build() -> void:
+	var before := _before()
 	var line := plan_line(aim.pos)
-	if sim.build_road(line) == 0:
+	if sim.build_road(line, kind) == 0:
 		Sfx.play("error", 0.6)
 		return
 	_undo.append([before, plan.cost])
@@ -152,8 +186,7 @@ func _tangent(p: Vector2, reach: float) -> Vector2:
 			best = q.distance_to(p)
 			out = Way.dir(r.pts, Way.along(r.pts, q))
 	if Geo.road_distance(p) < best:
-		var z := RoadNet.highway_at(p).y
-		out = Vector2(Geo.road_x(z + 2.0) - Geo.road_x(z - 2.0), 4.0).normalized()
+		out = Geo.road_dir(Geo.road_u(RoadNet.highway_at(p)))
 	return out
 
 
@@ -206,7 +239,7 @@ func _find(p: Vector2, free: bool) -> Dictionary:
 				l = sim.roads[spot.id].pts
 			else:
 				for i in range(-30, 31):
-					l.append(RoadNet.highway_at(spot.pos + Vector2(0, i * 3.0)))
+					l.append(RoadNet.highway_on(spot.pos, i * 3.0))
 			var marks := [Geo.closest_on_line(from, l)]
 			if not turned.is_empty():
 				for h: Array in Way.hits(PackedVector2Array([from, from + turned[0] * 500.0]), l):
@@ -280,26 +313,63 @@ func _arms(p: Vector2) -> int:
 func plan_line(p: Vector2) -> PackedVector2Array:
 	var a: Vector2 = start.pos
 	if shape == CURVE and bend.is_finite():
-		return Way.bend(a, bend, p)
+		# an even arc as wide as the shorter side allows, the rest of the longer one stays straight
+		var t := minf(a.distance_to(bend), p.distance_to(bend))
+		var from := bend + (a - bend).normalized() * t
+		var to := bend + (p - bend).normalized() * t
+		var out := Way.bend(from, bend, to)
+		if from.distance_to(a) > 0.5:
+			out.insert(0, a)
+		if to.distance_to(p) > 0.5:
+			out.append(p)
+		return out
 	if shape == FLOW:
 		var d: Vector2 = start.dir
 		if d == Vector2.ZERO and start.side != Vector2.ZERO:   # out of the side of a road
 			d = start.side * (1.0 if start.side.dot(p - a) > 0.0 else -1.0)
-		return Geo.arc(a, d, p, 1.5)
+		return _flow(a, d, p)
 	return PackedVector2Array([a, p])
+
+
+## Goes on from a direction: an even arc, or where that would be tighter than a road can be, the tightest turn and
+## then straight on.
+static func _flow(a: Vector2, d: Vector2, p: Vector2) -> PackedVector2Array:
+	var r := SimLand.ROAD_BEND + 1.0
+	var l := Geo.arc(a, d, p, 1.5)
+	var far := a.distance_to(p)
+	if Geo.arc_radius(a, d, p) >= r and Geo.length(l) < far * 1.7:
+		return l
+	var n := Vector2(-d.y, d.x) * signf(d.cross(p - a))
+	var c := a + n * r
+	var away := c.distance_to(p)
+	if away < r + 0.5:
+		return l   # inside of the turn, there is no such road
+	var side := signf(d.cross(n))
+	var goal := (p - c).angle() - side * acos(r / away)   # where the line to p leaves the circle
+	var from := (a - c).angle()
+	var sweep := fposmod((goal - from) * side, TAU)
+	var out := PackedVector2Array()
+	var steps := maxi(2, ceili(sweep * r / 1.5))
+	for i in steps + 1:
+		out.append(c + Vector2.from_angle(from + side * sweep * i / steps) * r)
+	out.append(p)
+	return out
 
 
 # ================================================================= preview ==
 func preview(sk: Sketch, p: Vector2) -> void:
 	var free := not guides or Input.is_key_pressed(KEY_SHIFT)
 	plan = {}
+	if shape == PAVE:
+		_preview_pave(sk, p)
+		return
 	aim = _find(p, free)
 	var to: Vector2 = aim.pos
 	_show_ends(sk, p)
 	for l: Array in aim.lines:
 		sk.dashes(l[0], l[1], 0.35, GUIDE)
 	if start.is_empty():
-		aim.ok = Geo.inside(to) and not Geo.is_water(to) and sim.building_at(to, 1.0) == null
+		aim.ok = Geo.inside(to) and not Geo.is_rough(to, 1.0) and sim.building_at(to, 1.0) == null
 		sk.disc(to, Geo.ROAD_W, Tools.OK_COL if aim.ok else Tools.BAD_COL)
 		if aim.join:
 			sk.ring(to, Geo.ROAD_W + 1.2, 0.45, Color(1, 1, 1, 0.9))
@@ -315,10 +385,10 @@ func preview(sk: Sketch, p: Vector2) -> void:
 		tools.hint.emit("Set the bend%s" % _angle_text(), true)
 		return
 	var line := plan_line(to)
-	if shape == FLOW and Geo.length(line) > start.pos.distance_to(to) * 2.1:
-		plan = {"error": "Turn less sharply, or pick another shape", "line": line, "cost": 0.0, "blocker": null}
+	if shape == FLOW and Geo.length(line) > start.pos.distance_to(to) * 2.6 + 10.0:
+		plan = {"error": "Too close for a turn like this, go further away", "line": line, "cost": 0.0, "blocker": null}
 	else:
-		plan = sim.plan_road(line)
+		plan = sim.plan_road(line, false, kind)
 	var ok: bool = plan.error == ""
 	aim.ok = ok
 	var col := Tools.OK_COL if ok else Tools.BAD_COL
@@ -334,11 +404,39 @@ func preview(sk: Sketch, p: Vector2) -> void:
 	if not ok:
 		tools.hint.emit(plan.error, false)
 		return
-	var text := "%s, %d m%s" % [Defs.money(plan.cost), roundi(Geo.length(plan.line)), _angle_text()]
+	var text := "%s, %d m of %s%s" % [Defs.money(plan.cost), roundi(Geo.length(plan.line)), Defs.ROADS[kind].name.to_lower(), _angle_text()]
+	var tight := Way.tightest(plan.line)
+	if tight < 60.0:
+		text += ", bend of %d m" % roundi(tight)
 	var links := _links(sk)
 	if links != "":
 		text += "\nConnects %s" % links
 	tools.hint.emit(text, true)
+
+
+## The road under the mouse, what its traffic costs now and what it would cost on the chosen surface.
+func _preview_pave(sk: Sketch, p: Vector2) -> void:
+	aim = {"ok": false}
+	var near := Geo.ROAD_W + 1.5
+	for r: Dictionary in sim.roads.values():
+		if Geo.bounds(r.pts, near).has_point(p) and Geo.distance_to_line(p, r.pts) < near:
+			near = Geo.distance_to_line(p, r.pts)
+			aim = {"ok": true, "road": r.id}
+	if not aim.ok:
+		tools.hint.emit("Point at a road", true)
+		return
+	var r: Dictionary = sim.roads[aim.road]
+	var why := sim.check_repave(r.id, kind)
+	aim.ok = why == ""
+	sk.line(r.pts, Geo.ROAD_W * 2.0, Color(Tools.OK_COL if aim.ok or r.kind == kind else Tools.BAD_COL, 0.45), 0.3)
+	var now := sim.road_upkeep(r, r.kind)
+	var text := "%s, %d m, repairs %s a day" % [Defs.ROADS[r.kind].name, roundi(Geo.length(r.pts)), Defs.money(now)]
+	if r.kind != kind:
+		var cost := sim.repave_cost(r.id, kind)
+		text += "\n%s: %s, then repairs %s a day" % [Defs.ROADS[kind].name, Defs.money(cost) if cost >= 0.0 else "%s back" % Defs.money(-cost), Defs.money(sim.road_upkeep(r, kind))]
+		if why != "":
+			text += "\n" + why
+	tools.hint.emit(text, why == "" or r.kind == kind)
 
 
 func _angle_text() -> String:

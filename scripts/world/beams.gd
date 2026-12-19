@@ -36,6 +36,24 @@ func beam(a: Vector3, b: Vector3, w: float, h: float, col := STEEL, layer := MET
 		_quad(b + c[1], b + c[0], b + c[3], b + c[2], z, w, h, col, layer)
 
 
+## Round pipe from a to b, open at its ends.
+func tube(a: Vector3, b: Vector3, r: float, col := GALV, layer := METAL, seg := 8) -> void:
+	var z := b - a
+	var l := z.length()
+	if l < 0.01:
+		return
+	z /= l
+	var x := z.cross(Vector3.UP if absf(z.y) < 0.9 else Vector3.RIGHT).normalized()
+	var y := x.cross(z)
+	for k in seg:
+		var u0 := x * cos(TAU * k / seg) + y * sin(TAU * k / seg)
+		var u1 := x * cos(TAU * (k + 1) / seg) + y * sin(TAU * (k + 1) / seg)
+		var o := _v.size()
+		_quad(a + u0 * r, b + u0 * r, b + u1 * r, a + u1 * r, (u0 + u1).normalized(), l, TAU * r / seg, col, layer)
+		for e: Array in [[o, u0], [o + 1, u0], [o + 2, u1], [o + 3, u1]]:
+			_n[e[0]] = e[1]
+
+
 func _quad(a: Vector3, b: Vector3, c: Vector3, d: Vector3, n: Vector3, l: float, w: float, col: Color, layer: int) -> void:
 	var o := _v.size()
 	_v.append_array([a, b, c, d])

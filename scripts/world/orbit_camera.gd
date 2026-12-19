@@ -3,8 +3,8 @@ extends Camera3D
 ## Orbits the point on the ground in the middle of the picture.
 ## Right drag turns, middle or left drag carries the ground under the pointer along, the wheel zooms into it.
 
-const NEAR := 14.0
-const FAR := 420.0
+const NEAR := 34.0   ## no closer to the ground: a view from above, as in city builders (user, 2026-12-17)
+const FAR := 480.0
 const TURN := 0.0026   ## radians per mouse step: the width of the screen is about three quarters of a circle
 
 var target := Vector3.ZERO
@@ -27,7 +27,8 @@ var _at := Vector2.ZERO     ## where on the screen it was grabbed
 var _from := Vector2.ZERO   ## from there to the pointer
 var _grip := MouseGrip.new()
 var _let_go := 0            ## when the turning button came up, 0 = it is down
-var _kept := Vector2.ZERO   ## mouse movement since then
+var _kept := Vector2.ZERO   ## mouse movement since then: it turns the view only if the button comes back
+var _owed := Vector2.ZERO   ## kept movement of a slip that the view still has to catch up with
 var _settling := false      ## one frame after a turn: old positions are still in the queue
 var _shield := Control.new()
 var _rate := 12.0           ## how fast the picture follows
@@ -36,9 +37,9 @@ var _screen: Screen3D
 
 
 func _ready() -> void:
-	fov = 42
+	fov = 36   # narrower and further away: the works look smaller, more like a model
 	near = 1.0
-	far = 3200.0
+	far = 6600.0
 	_screen = Screen3D.new(self)
 	add_child(_screen)
 	var over := CanvasLayer.new()
@@ -121,9 +122,10 @@ func _input(e: InputEvent) -> void:
 		elif e.button_index == _panning:
 			_panning = 0
 	elif e is InputEventMouseButton and _let_go and e.button_index == _turning:
-		_let_go = 0
+		_let_go = 0   # a slip: the view stood still meanwhile and now glides through what it missed
 		MouseGrip.worn = true
-		_turn(_kept + _grip.poll())
+		_owed += _kept + _grip.poll()
+		_kept = Vector2.ZERO
 		get_viewport().set_input_as_handled()
 	elif e is InputEventMouseButton and _turning and enabled and not e.ctrl_pressed and e.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
 		_zoom(-1.0 if e.button_index == MOUSE_BUTTON_WHEEL_UP else 1.0, _wheel_at(e))
@@ -164,11 +166,13 @@ func _stop_turn(leaving := false) -> void:
 	_shield.visible = false
 	if not _grip.held:
 		return
-	if _let_go:
+	if _let_go:   # let go for real: the view stays as it was then, the hand has moved the cursor since
 		_grip.shift(_kept + _grip.poll())
 	else:
-		_turn(_grip.poll())
+		_turn(_grip.poll() + _owed)
 	_let_go = 0
+	_kept = Vector2.ZERO
+	_owed = Vector2.ZERO
 	_grip.release()
 	if leaving or not is_inside_tree():
 		return
@@ -194,7 +198,7 @@ func _turn(d: Vector2) -> void:
 		d = d.normalized() * (dragged - 4.0)
 	var s: float = TURN * Settings.v.rotate_speed * (-1.0 if Settings.v.invert_rotate else 1.0)
 	yaw -= d.x * s
-	pitch = clampf(pitch + d.y * s * 0.75, 0.24, 1.5)
+	pitch = clampf(pitch + d.y * s * 0.75, 0.5, 1.5)
 	_rate = 22.0
 
 
@@ -216,8 +220,8 @@ func _zoom(dir: float, at: Vector2) -> void:
 
 
 func _limit() -> void:
-	target.x = clampf(target.x, -Geo.HX - 10.0, Geo.HX + 10.0)
-	target.z = clampf(target.z, -Geo.HZ - 10.0, Geo.HZ + 10.0)
+	target.x = clampf(target.x, Geo.LAND.position.x - 10.0, Geo.LAND.end.x + 10.0)
+	target.z = clampf(target.z, Geo.LAND.position.y - 10.0, Geo.LAND.end.y + 10.0)
 	target.y = 0.0
 
 
@@ -234,11 +238,14 @@ func _ground(at: Vector2) -> Vector3:
 
 func _process(dt: float) -> void:
 	if _turning and _grip.held:
-		if _let_go == 0:
-			_turn(_grip.poll() * minf(1.0, 0.07 / dt))   # what was pushed during a stall would throw the view around
+		if not _let_go:
+			var d := _grip.poll() * minf(1.0, 0.07 / dt)   # what was pushed during a stall would throw the view around
+			var g := _owed if _owed.length() < 2.0 else _owed * minf(1.0, dt * 14.0)
+			_owed -= g
+			_turn(d + g)
 		elif Time.get_ticks_msec() - _let_go > MouseGrip.SLACK:
 			_stop_turn()
-		else:
+		else:   # the view waits: a worn button comes back within SLACK, a released one must not turn it any more
 			_kept += _grip.poll()
 	_screen.moving = is_dragging() or absf(_spin) > 0.1
 	Pace.calm = _turning == 0 and _panning == 0 and _spin == 0.0
@@ -281,7 +288,7 @@ func warm_up() -> void:
 		g.visibility_range_end = 0.0
 	var hidden := []   # such as the warnings over buildings
 	for n: Node3D in get_parent().find_children("*", "Node3D", true, false):
-		if not n.visible:
+		if not n.visible and not n.get_parent() is GrassField and not n.get_parent() is FloraField and not n.get_parent() is ClutterField:   # those take their nodes when they need them
 			hidden.append(n)
 			n.visible = true
 	_screen.set_process(false)
@@ -301,13 +308,19 @@ func warm_up() -> void:
 	_screen.set_process(true)
 
 
+var _high := 0.0   ## of the ground it looks at
+
 func _apply() -> void:
 	var dir := Vector3(sin(_yaw) * cos(_pitch), sin(_pitch), cos(_yaw) * cos(_pitch))
 	var off := Vector3.ZERO
 	if _shake > 0.0:
 		off = Glide.tremble(Time.get_ticks_msec() * 0.001) * _shake * _shake * _dist * 0.02
-	position = _t + dir * _dist + Vector3(0, 1.5, 0) + off
-	look_at(_t + Vector3(0, 1.5, 0) + off * 0.5)
+	# over a hill it goes up with the ground, and never into it
+	var eye := _t + dir * _dist
+	_high = lerpf(_high, maxf(maxf(Geo.surface(Geo.v2(_t)), Geo.surface(Geo.v2(eye)) + 2.0 - eye.y), 0.0), 1.0 - exp(-get_process_delta_time() * 6.0))
+	var up := Vector3(0, 1.5 + _high, 0)
+	position = eye + up + off
+	look_at(_t + up + off * 0.5)
 	_screen.follow()
 
 

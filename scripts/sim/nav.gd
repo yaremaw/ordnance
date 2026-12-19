@@ -4,10 +4,10 @@ extends RefCounted
 ## A fine raster is used only for the search; the result is pulled straight and its corners are rounded.
 
 const CELL := 3.0
-const X0 := -Geo.HX
-const Z0 := -Geo.HZ
-const W := int(Geo.HX * 2 / CELL)
-const H := int(Geo.HZ * 2 / CELL)
+const X0 := Geo.LAND.position.x
+const Z0 := Geo.LAND.position.y
+const W := int(Geo.LAND.size.x / CELL)
+const H := int(Geo.LAND.size.y / CELL)
 enum { LINE, ROAD }
 
 var _ref: WeakRef
@@ -46,11 +46,8 @@ func _refresh() -> void:
 		var road := k == ROAD
 		a.fill_solid_region(a.region, false)
 		a.fill_weight_scale_region(a.region, 1.0)
-		for y in H:
-			var z := Z0 + (y + 0.5) * CELL
-			var x := int((Geo.coast_x(z) - (18.0 if road else 10.0) - X0) / CELL)
-			if x < W:
-				a.fill_solid_region(Rect2i(maxi(x, 0), y, W - maxi(x, 0), 1), true)
+		for c in _lake(18.0 if road else 10.0):
+			a.set_point_solid(c, true)
 		for x in W:
 			var y := int((Geo.rail_z(X0 + (x + 0.5) * CELL) + (9.5 if road else 4.5) - Z0) / CELL) + 1
 			a.fill_solid_region(Rect2i(x, 0, 1, maxi(y, 1)), true)
@@ -61,16 +58,16 @@ func _refresh() -> void:
 			for r: Dictionary in _sim.roads.values():
 				for p: Vector2 in Geo.resample(r.pts, 2.0):
 					_disc(a, p, 3.0, 1.4)
-			for y in H:
-				_disc(a, Vector2(Geo.road_x(Z0 + (y + 0.5) * CELL), Z0 + (y + 0.5) * CELL), 12.0, 4.0)
+			for p in RoadNet.highway():
+				_disc(a, p, 12.0, 4.0)
 			for y: Dictionary in _sim.transport.all_bays():
 				_each(_sim.transport.pad(y), 0.0, func(c: Vector2i) -> void: a.set_point_solid(c, true))
 		else:
 			for r: Dictionary in _sim.roads.values():
 				for p: Vector2 in r.pts:
 					_disc(a, p, 4.0, 2.4)
-			for y in H:
-				_disc(a, Vector2(Geo.road_x(Z0 + (y + 0.5) * CELL), Z0 + (y + 0.5) * CELL), 6.0, 2.4)
+			for p in RoadNet.highway():
+				_disc(a, p, 6.0, 2.4)
 		for z: PackedVector2Array in _sim.zones.values():
 			for wide: PackedVector2Array in Geometry2D.offset_polygon(z, 5.0 if road else 0.5):
 				_each(wide, 0.0, func(c: Vector2i) -> void: a.set_point_solid(c, true))
@@ -78,6 +75,32 @@ func _refresh() -> void:
 			_disc(a, p.pos, 5.4 if road else 1.8, 0.0)
 		for b: Building in _sim.buildings.values():
 			_each(b.poly(5.2 if road else 2.0), 0.0, func(c: Vector2i) -> void: a.set_point_solid(c, true))
+
+
+static var _wet := {}
+
+
+## The cells of the waters, their shores and the hills. They never change, so they are looked for once.
+static func _lake(margin: float) -> Array:
+	if not _wet.has(margin):
+		var out := []
+		var box := Geo.lake_bounds(margin + 6.0).merge(Geo.small_bounds(margin + 6.0)).intersection(Geo.LAND.grow(margin + 60.0))
+		var lo := cell(box.position)
+		var hi := cell(box.end)
+		for y in range(lo.y, hi.y + 1):
+			for x in range(lo.x, hi.x + 1):
+				if Geo.shore(point(Vector2i(x, y))) < margin:
+					out.append(Vector2i(x, y))
+		for k: Array in Geo.HILLS:
+			box = Rect2(k[0], Vector2.ZERO).expand(k[1]).grow(k[2] * 1.4 + 6.0)
+			lo = cell(box.position)
+			hi = cell(box.end)
+			for y in range(lo.y, hi.y + 1):
+				for x in range(lo.x, hi.x + 1):
+					if Geo.hill(point(Vector2i(x, y))) < minf(margin, 5.0):
+						out.append(Vector2i(x, y))
+		_wet[margin] = out
+	return _wet[margin]
 
 
 ## Calls f for every cell whose middle lies in the polygon.

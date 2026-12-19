@@ -6,8 +6,9 @@ signal changed
 const PATH := "user://settings.cfg"
 ## Share of the window size at which the 3D world is drawn.
 const RESOLUTIONS: Array[float] = [0.5, 0.65, 0.8, 1.0]
+const WINDOWS: Array[Vector2i] = [Vector2i(1280, 720), Vector2i(1600, 900), Vector2i(1920, 1080), Vector2i(2560, 1440)]
 const DEFAULTS := {
-	"fullscreen": true, "vsync": false, "quality": 1, "antialiasing": 1, "resolution": 3, "ui_scale": 1.0, "show_fps": false,
+	"fullscreen": true, "vsync": false, "quality": 1, "grass": 2, "antialiasing": 1, "resolution": 3, "goal": 45, "window": 1, "ui_scale": 1.0, "show_fps": false,
 	"master": 0.8, "effects": 0.8, "ambience": 0.6,
 	"pan_speed": 1.0, "rotate_speed": 1.0, "zoom_speed": 1.0, "edge_pan": false, "invert_rotate": false,
 	"day_night": true, "autosave": true, "hints": true,
@@ -25,6 +26,10 @@ func _ready() -> void:
 			var x: Variant = c.get_value("settings", k, DEFAULTS[k])
 			if typeof(x) == typeof(DEFAULTS[k]):
 				v[k] = x
+		if not c.has_section_key("settings", "grass"):   # from before it had a setting of its own
+			v.grass = int(v.quality) + 1
+		if not c.has_section_key("settings", "goal"):   # from before the automatic resolution
+			v.merge(suggested_picture(), true)
 	if DisplayServer.get_name() != "headless":
 		apply_window()
 
@@ -38,25 +43,31 @@ func _input(e: InputEvent) -> void:
 ## The defaults, adjusted to the graphics card of this computer.
 func suggested() -> Dictionary:
 	var d := DEFAULTS.duplicate()
-	if RenderingServer.get_video_adapter_type() == RenderingDevice.DEVICE_TYPE_DISCRETE_GPU:
-		d.antialiasing = 2
-		return d
-	# a little under a million 3D pixels is what integrated graphics can fill at a good frame rate
-	var px := DisplayServer.screen_get_size()
-	for i in RESOLUTIONS.size():
-		if i == 0 or px.x * px.y * RESOLUTIONS[i] * RESOLUTIONS[i] < 0.95e6:
-			d.resolution = i
+	d.merge(suggested_picture(), true)
 	return d
+
+
+func suggested_picture() -> Dictionary:
+	if RenderingServer.get_video_adapter_type() == RenderingDevice.DEVICE_TYPE_DISCRETE_GPU:
+		return {"antialiasing": 2, "resolution": 3, "goal": 60}
+	return {"antialiasing": 4, "resolution": 4, "goal": 45}   # Screen3D.SMART and AUTO
 
 
 func put(key: String, value: Variant) -> void:
 	if v[key] == value:
 		return
 	v[key] = value
+	if key == "quality":   # the grass goes with it and can be changed afterwards
+		v.grass = int(value) + 1
 	var c := ConfigFile.new()
 	for k: String in v:
 		c.set_value("settings", k, v[k])
-	c.save(PATH)
+	if "--windowed-test" not in OS.get_cmdline_user_args() and DisplayServer.get_name() != "headless":   # tests keep their hands off
+		c.save(PATH)
+	if key == "window":
+		_window = Rect2i()
+		if not v.fullscreen and "--windowed-test" not in OS.get_cmdline_user_args():
+			_place_window()
 	if key in ["fullscreen", "vsync", "ui_scale"]:
 		apply_window()
 	changed.emit()
@@ -93,7 +104,7 @@ func _place_window() -> void:
 		var room := DisplayServer.screen_get_usable_rect(DisplayServer.window_get_current_screen())
 		var frame := DisplayServer.window_get_size_with_decorations() - DisplayServer.window_get_size()
 		var edge := DisplayServer.window_get_position() - DisplayServer.window_get_position_with_decorations()
-		_window = fit(Vector2i(1600, 900), room, frame, edge)
+		_window = fit(WINDOWS[clampi(v.window, 0, WINDOWS.size() - 1)], room, frame, edge)
 	DisplayServer.window_set_size(_window.size)
 	DisplayServer.window_set_position(_window.position)
 

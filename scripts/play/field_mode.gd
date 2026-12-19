@@ -4,7 +4,7 @@ extends Node3D
 
 signal left
 
-const VEHICLES := ["truck", "apc", "spg", "tank"]
+const VEHICLES := ["truck", "truck_k", "apc", "apc_k", "ifv", "ifv_p", "spg", "spg_m", "tank", "tank_b", "tank_p"]
 const TARGETS := 12
 const DAILY_RESEARCH := 6.0
 
@@ -68,6 +68,7 @@ func begin(h: Hud, start: String, place: String, along: Array) -> void:
 	if Game.speed > 1:
 		Game.set_speed(1)
 	fx.shake = world.camera.shake
+	fx.roads = world.roads
 	add_child(fx)
 	arena.setup(world)
 	add_child(arena)
@@ -113,8 +114,14 @@ func _stat(base: String, stat: String) -> float:
 	return clampf((sim.stat_value(base, stat) - Defs.STAT_BASE) / float(Defs.STAT_STEP * Defs.STAT_MAX), 0.0, 1.0)
 
 
+## The vehicle of which this is a modification, or itself.
+static func base_of(kind: String) -> String:
+	return Rover.VARIANTS[kind][0] if Rover.VARIANTS.has(kind) else kind
+
+
 func _park(kind: String, at: Vector3) -> Rover:
 	var r := Rover.create(kind)
+	kind = base_of(kind)
 	if kind != "truck":
 		var s: Array = Defs.PRODUCTS[kind].stats
 		r.torque_k = 0.88 + 0.35 * (_stat(kind, "Mobility") if "Mobility" in s else 0.3)
@@ -154,9 +161,9 @@ func _spot(place: String) -> Array:
 		var stand: Building
 		var to := mid
 		for s: Building in sim.zone_structs(id):
-			if s.def_id == "firing_line":
+			if s.role == "firing_line":
 				stand = s
-			elif s.def_id == "target_row":
+			elif s.role == "target_row":
 				to = s.pos
 		at = stand.pos if stand else mid.lerp(far, 0.55)
 		if at.distance_to(to) < 8.0:
@@ -166,7 +173,7 @@ func _spot(place: String) -> Array:
 		if stand:
 			at += d * (stand.half.y + 4.0)
 	else:
-		var b := sim.first_of("hq")
+		var b := sim.first_role("hq")
 		if b:
 			at = Geo.v2(b.at(0, b.half.y + 14.0))
 			look = b.yaw + PI
@@ -179,7 +186,7 @@ func _free(p: Vector3, room: float) -> Vector3:
 		for k in (1 if ring == 0 else 12):
 			var q := Geo.v2(p) + Vector2.from_angle(k * TAU / 12.0 + ring * 0.4) * ring * 2.0
 			if _open(q, room):
-				return Geo.v3(q, maxf(0.0, Geo.height(q.x, q.y)))
+				return Geo.v3(q, maxf(world.roads.lift(q), Geo.surface(q)))
 	return Geo.v3(Geo.v2(p), 0.0)
 
 
@@ -218,7 +225,7 @@ func _set_targets() -> void:
 		var box := BoxShape3D.new()
 		box.size = Vector3(0.5, 1.6, 0.12)
 		var c := Arena._add(body, box, Transform3D(Basis.IDENTITY, Vector3(0, 1.05, 0.1)))
-		body.position = Geo.v3(q, maxf(0.0, Geo.height(q.x, q.y)))
+		body.position = Geo.v3(q, maxf(world.roads.lift(q), Geo.surface(q)))
 		var to := trooper.position - body.position
 		body.rotation.y = atan2(-to.x, -to.z)
 		add_child(body)

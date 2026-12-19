@@ -92,7 +92,7 @@ func slides(g: Sim, was: Dictionary) -> int:
 			var turn := absf(angle_difference(p.z, q.z))
 			if d.length() > 0.15:
 				var off := absf(d.normalized().dot(Vector2.from_angle((p.z + angle_difference(p.z, q.z) * 0.5) + PI / 2)))
-				if off > 0.12 or turn / d.length() > 1.25 / float(Fleet.spec(v.type).turn):
+				if off > 0.12 or turn / d.length() > 1.36 / float(Fleet.spec(v.type).turn):   # the inner lane of the tightest street bend has 4.5 m
 					n += 1
 					if n < 4:
 						print("   %s at %s: sideways %.2f, %.2f rad in %.2f m" % [v.type, p, off, turn, d.length()])
@@ -163,6 +163,8 @@ func run(tree: SceneTree) -> void:
 		same = same and u != null and u.state == v.state and u.load == v.load
 		if u and u.leg and v.leg:
 			apart = maxf(apart, (u.leg.pose(u.s) - v.leg.pose(v.s)).length())
+			if (u.leg.pose(u.s) - v.leg.pose(v.s)).length() > 0.05:
+				print("   moved: ", _who(g, v), " -> ", u.pose(), " s ", u.s, "/", u.leg.length, " way ", v.way, " nodes ", g.transport.lanes.segs.size(), " ", h.transport.lanes.segs.size())
 	expect(same and apart < 0.05, "saved with %d vehicles on the road, all there again within %.3f m" % [moving.size(), apart])
 	for x: Building in h.buildings.values():
 		x.net = 0
@@ -215,6 +217,7 @@ func run(tree: SceneTree) -> void:
 		eye.seen = []
 		eye.begin()
 		eye.update()
+		w._update_floors(0.1)   # from so far away nobody is at work in the houses
 		w.yard.update(0.1)
 		eye.finish()
 		most = maxi(most, eye.seen.size())

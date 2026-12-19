@@ -70,7 +70,7 @@ func road(pts: Array) -> void:
 	if e != "":
 		fail("road %s: %s" % [pts, e])
 	else:
-		s.build_road(line)
+		s.build_road(line, OS.get_environment("ROAD") if OS.has_environment("ROAD") else "gravel")
 
 
 ## Sets pylons along a free way, starting at whatever powered thing is closest.

@@ -11,7 +11,21 @@ signal bays_changed
 signal rig_removed(id: int)
 
 const HOME := 120.0            ## a vehicle that could not move for so long is taken home
+const GOOD_PLACES := 20
 const SETBACK := 13.0          ## middle of the road to the wall, with room for bays
+
+
+## The same for one kind of building: small ones stand close to the street.
+static func setback(def_id: String) -> float:
+	var d: Dictionary = Defs.BUILDINGS[def_id]
+	if not d.cat in ["production", "logistics"]:
+		return Geo.ROAD_W + (2.2 if d.get("flat", false) else 4.0)
+	var role := Company.role_of(def_id)
+	if d.get("flat", false):
+		return 12.4 if role in ["raw_yard", "truck_depot"] else 9.2
+	return SETBACK + (1.5 if role == "truck_depot" else 0.0)
+
+
 const GATES := ["vehicle_assembly", "rail_station"]
 
 var routes := {}               ## id -> {id, a, b, type, bays: [[bay], [bay]], error, sent, flow, day}
@@ -45,8 +59,8 @@ static func sides(def_id: String) -> Array:
 	match def_id:
 		"rail_station":
 			return [3, 0, 2]
-		"shipyard":
-			return [3, 2, 1]
+	if Defs.BUILDINGS[def_id].get("rail_stop", false):
+		return [3, 0, 2]   # its back is to the track
 	return [3, 0, 2, 1]
 
 
@@ -55,10 +69,8 @@ static func slot_of(type: String) -> float:
 
 
 ## Stretches of a side that are taken: [from, to].
-func _used(b: int, side: int, skip := 0) -> Array:
-	var list := []
-	for l: Array in [stalls.get(b, []), gates.get(b, [])]:
-		list.append_array(l)
+func _used(b: int, side: int, skip := 0, with_gate := true) -> Array:
+	var list: Array = stalls.get(b, []).duplicate()
 	for r: Dictionary in routes.values():
 		if r.id != skip:
 			list.append_array(r.bays[0])
@@ -67,6 +79,9 @@ func _used(b: int, side: int, skip := 0) -> Array:
 	for y: Dictionary in list:
 		if y.b == b and y.side == side:
 			out.append([y.x - slot_of(y.type) * 0.5, y.x + slot_of(y.type) * 0.5])
+	for y: Dictionary in (gates.get(b, []) if with_gate else []):
+		if y.side == side:
+			out.append(Assembly.strip(_sim().buildings[b], side, y.x))
 	return out
 
 
@@ -111,7 +126,7 @@ func _is_clear(y: Dictionary, others: Array) -> bool:
 		if q.pos.distance_to(mid) < 22.0 and (Geometry2D.is_point_in_polygon(q.pos, p) or Geo.distance_to_line(q.pos, p) < 0.9):
 			return false
 	for c: Vector2 in p:
-		if Geo.is_water(c) or sim.zone_at(c) or Geo.rail_distance(c) < Geo.RAIL_W:
+		if Geo.is_rough(c, 1.0) or sim.zone_at(c) or Geo.rail_distance(c) < Geo.RAIL_W:
 			return false
 	for o: Dictionary in others:
 		if (o.b != y.b or o.side != y.side) and sim.buildings[o.b].pos.distance_to(mid) < 70.0 and Building.overlap(p, pad(o)):
@@ -120,10 +135,20 @@ func _is_clear(y: Dictionary, others: Array) -> bool:
 
 
 ## Free places for a bay, the best first. near: the direction the goods go to or come from.
-func places(b: Building, type: String, near: Vector2, skip := 0, only := []) -> Array:
+func places(b: Building, type: String, near: Vector2, skip := 0, only := [], other: Building = null) -> Array:
 	var out := []
 	var w := slot_of(type)
 	var others := all_bays(skip)
+	if type == "armour":   # tanks leave through the gate of the hall, and the station has one for them
+		for d: Array in (Assembly.doors(b.def_id) if b.def_id in Assembly.HOMES else []):
+			var need := Assembly.strip(b, d[0], d[1])
+			if _used(b.id, d[0], skip, false).any(func(u: Array) -> bool: return need[1] > u[0] + 0.01 and need[0] < u[1] - 0.01):
+				continue
+			var y := _bay(b, d[0], d[1], type)
+			if not y.is_empty() and _is_clear(y, others):
+				y.cost = float(out.size())
+				out.append(y)
+		return out
 	for side: int in (only if not only.is_empty() else sides(b.def_id)):
 		var room := Lanes.width(b, side) * 0.5 - w * 0.5 - 0.4
 		if room < 0.0:
@@ -133,6 +158,7 @@ func places(b: Building, type: String, near: Vector2, skip := 0, only := []) -> 
 		var n := maxi(1, ceili(room * 2.0 / 1.6))
 		for i in n + 1:
 			xs.append(-room + room * 2.0 * i / n)
+		var homes := _homes(b, type, other)
 		for u: Array in used:   # right beside the next one, so that no gap is wasted
 			xs.append_array([u[0] - w * 0.5, u[1] + w * 0.5])
 		for x: float in xs:
@@ -141,7 +167,11 @@ func places(b: Building, type: String, near: Vector2, skip := 0, only := []) -> 
 			var y := _bay(b, side, x, type)
 			if y.is_empty() or not _is_clear(y, others):
 				continue
-			y.cost = (0.0 if side == 3 else 30.0) + y.pos.distance_to(near) * 0.25 + absf(y.depth - SETBACK) * 1.5
+			y.cost = (0.0 if side == 3 else 30.0) + y.pos.distance_to(near) * 0.25 + absf(y.depth - setback(b.def_id)) * 1.5
+			if not homes.is_empty():   # at the gate that is nearest to where the goods lie
+				var at := (Lanes.wall(b, side, x)[0] as Vector2) - b.pos
+				at = at.rotated(b.yaw)
+				y.cost += homes.reduce(func(m: float, h: Vector2) -> float: return minf(m, h.distance_to(at)), INF) * 0.7
 			if not used.is_empty():   # bays stand side by side
 				var gap := INF
 				for u: Array in used:
@@ -149,6 +179,42 @@ func places(b: Building, type: String, near: Vector2, skip := 0, only := []) -> 
 				y.cost += minf(gap, 6.0)
 			out.append(y)
 	out.sort_custom(func(p: Dictionary, q: Dictionary) -> bool: return p.cost < q.cost)
+	return _with_ways(b, out, skip, other)
+
+
+## Where the goods lie in a plant that come from or go to another building, in its own frame. Empty when it does not matter.
+func _homes(b: Building, type: String, other: Building) -> Array:
+	if other == null or not b.def.has("recipes"):
+		return []
+	var plain := func(k: String) -> bool: return Fleet.can_carry(type, k)
+	var roles := []
+	if cargo(other, b).any(plain):
+		roles.append("in")
+	if cargo(b, other).any(plain):
+		roles.append("out")
+	return HallFloor.halls().get(b.def_id, []).filter(func(e: Dictionary) -> bool: return e.k == "slot" and e.r in roles).map(func(e: Dictionary) -> Vector2: return Vector2(e.p[0], e.p[2]))
+
+
+## Only the ones from which the goods find a way into the house, round everything that stands in there.
+func _with_ways(b: Building, list: Array, skip: int, other: Building) -> Array:
+	if not HallFloor.useful(b.def_id) or list.is_empty():
+		return list
+	var ways := BayWays.live(_sim(), b, skip)
+	var out := []
+	for y: Dictionary in list:
+		if ways.has_room(_sim(), y, other):
+			out.append(y)
+			if out.size() >= GOOD_PLACES:
+				break
+	if out.size() < (1 if _quick else 3):   # perhaps when the others move a little
+		var tries := 0
+		for y: Dictionary in list:
+			if not y in out and tries < 16:
+				tries += 1
+				if ways.could_have(_sim(), y, other):
+					out.append(y)
+					if out.size() >= 3 or _quick:
+						break
 	return out
 
 
@@ -168,7 +234,7 @@ func _keep_clear() -> Array:
 	if _spots.is_empty():
 		_spots = lanes.spots.duplicate()
 		for y: Dictionary in all_bays():
-			_spots.append([y.pos, _reach(y.type)])
+			_spots.append([y.pos, _reach(y.type), true])
 	return _spots
 
 
@@ -275,12 +341,12 @@ func advise(a: Building, b: Building) -> String:
 		var l: Dictionary = Fleet.LOADS.get(k, {})
 		heavy = heavy or l.get("heavy", false)
 		gun = gun or l.get("gun", false)
-	if gun and a.def_id != "warehouse":
+	if gun and a.role != "warehouse":
 		return "truck"
 	var far := a.pos.distance_to(b.pos)
 	if heavy:
 		return "diesel" if far < 170.0 else "truck"
-	if a.def_id == "raw_yard":
+	if a.role == "raw_yard":
 		return "diesel"
 	if far < 110.0:
 		return "electric"
@@ -316,7 +382,7 @@ func plan(a: Building, b: Building, type := "") -> Dictionary:
 	if out.error != "":
 		return out
 	var goods := cargo(a, b)
-	var rolls: bool = a.def_id == "vehicle_assembly" and b.def_id == "rail_station"
+	var rolls: bool = a.role == "vehicle_assembly" and b.role == "rail_station"
 	if goods.is_empty() and not rolls:
 		out.error = "%s has no use for what comes from the %s" % [b.def.name, a.def.name]
 		return out
@@ -354,7 +420,7 @@ func plan(a: Building, b: Building, type := "") -> Dictionary:
 				break
 		if pair.is_empty():
 			out.roads = []
-			var lack: Building = a if places(a, out.type, b.pos).is_empty() else (b if places(b, out.type, a.pos).is_empty() else null)
+			var lack: Building = a if places(a, out.type, b.pos, 0, [], b).is_empty() else (b if places(b, out.type, a.pos, 0, [], a).is_empty() else null)
 			out.error = "No way between them. Build a road past both buildings"
 			if lack:
 				out.error = "No room for a loading bay. Build a road past the %s, about 10 m from the wall" % lack.def.name
@@ -386,8 +452,8 @@ func _look_again() -> void:
 ## Two bays with a way there and back: [bay, bay, line of the way, pad, pad], empty when there is none.
 func _pair(a: Building, b: Building, type: String, skip := 0) -> Array:
 	var only := [3, 0, 2] if type == "armour" else []
-	var pa := places(a, type, b.pos, skip, only)
-	var pb := places(b, type, a.pos, skip, only)
+	var pa := places(a, type, b.pos, skip, only, b)
+	var pb := places(b, type, a.pos, skip, only, a)
 	if pa.is_empty() or pb.is_empty():
 		return []
 	var tries := 0
@@ -412,11 +478,11 @@ func _pair(a: Building, b: Building, type: String, skip := 0) -> Array:
 ## The road that brings two buildings closer to being connected: past the front of one of them, or between their roads.
 func _missing_road(a: Building, b: Building, type: String) -> Dictionary:
 	for e: Array in [[a, b], [b, a]]:
-		if places(e[0], type, e[1].pos).is_empty():
+		if places(e[0], type, e[1].pos, 0, [], e[1]).is_empty():
 			return _access(e[0], e[1].pos, type)
 	# both stand at a road, but the roads do not meet
-	var group := _connected(places(a, type, b.pos)[0].seg)
-	if places(b, type, a.pos)[0].seg in group:
+	var group := _connected(places(a, type, b.pos, 0, [], b)[0].seg)
+	if places(b, type, a.pos, 0, [], a)[0].seg in group:
 		return {}
 	var best := []
 	for id: int in group:
@@ -459,13 +525,13 @@ func _road_between(stub: PackedVector2Array, from: Vector2, to: Vector2, into :=
 			for i in 25:
 				line.append(s.bezier_interpolate(s + u * h, to - v * h, to, i / 24.0))
 			if Way.tightest(line) > 11.0:
-				var p := sim.plan_road(line)
+				var p := sim.plan_road(line, false, "gravel", SimLand.OWN_BEND)
 				if p.error in ["", "Not enough money"]:
 					return p
 	var way := sim.nav.route(from, to, Nav.ROAD)
 	if way.is_empty() or Geo.length(way) > far * 2.5 + 60.0:
 		return {}
-	var p := sim.plan_road(sim.nav.rounded(stub + way, Nav.ROAD, 18.0))
+	var p := sim.plan_road(sim.nav.rounded(stub + way, Nav.ROAD, 22.0), false, "gravel", SimLand.OWN_BEND)
 	return p if p.error in ["", "Not enough money"] else {}
 
 
@@ -491,10 +557,10 @@ func _access(b: Building, toward: Vector2, type: String) -> Dictionary:
 						var mid_ := Geo.closest_on_line(end, pts)
 						for g: Array in [[mid_, Vector2.ZERO], [pts[0], Way.dir(pts, 0.6)], [pts[-1], -Way.dir(pts, INF)]]:
 							var q: Vector2 = g[0]
-							if not Geo.inside(q) or (g[1] == Vector2.ZERO and minf(q.distance_to(pts[0]), q.distance_to(pts[-1])) < 6.0):
+							if not Geo.inside(q) or (g[1] == Vector2.ZERO and minf(q.distance_to(pts[0]), q.distance_to(pts[-1])) < SimLand.APART):
 								continue
 							var back := maxf(0.0, -(q - end).normalized().dot(t * dir)) * 40.0   # the road would have to turn round
-							tries.append([(q.distance_to(end) + back + stub[0].distance_to(stub[1])) * Defs.ROAD_COST + q.distance_to(toward) * 60.0
+							tries.append([(q.distance_to(end) + back + stub[0].distance_to(stub[1])) * Defs.ROADS.gravel.cost + q.distance_to(toward) * 60.0
 								+ (0.0 if side == 3 else 2500.0) + (0.0 if k.x > 4.0 else 400.0) + (0.0 if k.y > 0.0 else 600.0) + (far - SETBACK) * 80.0, stub, end, q, g[1]])
 	tries.sort_custom(func(x: Array, y: Array) -> bool: return x[0] < y[0])
 	var best := {}
@@ -562,7 +628,7 @@ func _another_bay(r: Dictionary) -> Array:
 		ends_.reverse()
 	for e: Array in ends_:
 		var other: Array = r.bays[1 - e[0]]
-		for y: Dictionary in places(sim.buildings[e[1]], r.type, sim.buildings[e[2]].pos).slice(0, 40):
+		for y: Dictionary in places(sim.buildings[e[1]], r.type, sim.buildings[e[2]].pos, 0, [], sim.buildings[e[2]]):
 			if other.all(func(o: Dictionary) -> bool: return _joins(r.type, y, o)) and _apart(r, e[0], y):
 				return [e[0], y]
 	return []
@@ -682,6 +748,9 @@ func _trim(r: Dictionary) -> void:
 		var last: int = r.bays[e].size() - 1
 		if rigs.any(func(v: Rig) -> bool: return (v.side == e and v.bay == last) or (v.state == "drive" and v.side != e and v.goal == last)):
 			break
+		if r.get("stage", [[], []])[e].size() > last:
+			_take_in(r, e, last)
+			r.stage[e].resize(last)
 		r.bays[e].pop_back()
 		moved = true
 	if moved:
@@ -711,6 +780,7 @@ func set_type(id: int, type: String) -> bool:
 	for v in rigs_of(id):
 		sim.earn(Fleet.TYPES[v.type].cost * Fleet.SELL, "Vehicles")
 		_drop(v)
+	_take_all_in(r)
 	var pair := _pair(sim.buildings[r.a], sim.buildings[r.b], type, id)
 	r.type = type
 	r.bays = [[pair[0]], [pair[1]]]
@@ -720,12 +790,15 @@ func set_type(id: int, type: String) -> bool:
 	return true
 
 
-func remove(id: int) -> void:
+func remove(id: int, by_itself := false) -> void:
 	if not routes.has(id):
 		return
+	if not by_itself and routes[id].get("auto", false):   # the player does not want it
+		_sim()._unlinked["%d:%d" % [routes[id].a, routes[id].b]] = true
 	for v in rigs_of(id):
 		_sim().earn(Fleet.TYPES[v.type].cost * Fleet.SELL, "Vehicles")
 		_drop(v)
+	_take_all_in(routes[id])
 	routes.erase(id)
 	_bays_moved()
 	_sim().nav.dirty = true
@@ -734,7 +807,7 @@ func remove(id: int) -> void:
 
 func forget_building(id: int) -> void:
 	for r: Dictionary in of_building(id):
-		remove(r.id)
+		remove(r.id, true)
 	for v: Rig in traffic.rigs.values():
 		if v.route == 0 and (v.owner == id or v.goal == id):
 			_drop(v)
@@ -771,7 +844,12 @@ func _give_back(v: Rig) -> void:
 
 func _free_bay(r: Dictionary, side: int) -> int:
 	var rigs := rigs_of(r.id)
-	for i in r.bays[side].size():
+	var order := range(r.bays[side].size())   # rather where goods stand ready
+	order.sort_custom(func(x: int, y: int) -> bool:
+		var p: int = stage(r, side, x).list.size()
+		var q: int = stage(r, side, y).list.size()
+		return p > q if p != q else x < y)
+	for i: int in order:
 		if not rigs.any(func(v: Rig) -> bool: return (v.side == side and v.bay == i and v.state != "away") or (v.state == "drive" and v.side != side and v.goal == i)):
 			return i
 	return -1
@@ -784,6 +862,9 @@ func _put_home(v: Rig) -> void:
 	v.state = "away"
 	var r: Dictionary = routes[v.route]
 	if r.error != "":
+		return
+	# one bay must stay free, or two vehicles would wait for each other's for ever
+	if rigs_of(v.route).filter(func(o: Rig) -> bool: return o.state != "away").size() >= r.bays[0].size() + r.bays[1].size() - 1:
 		return
 	for side in 2:
 		var i := _free_bay(r, side)
@@ -844,6 +925,7 @@ func refresh() -> void:
 ## Finds new bays for a connection whose road has changed.
 func _settle(r: Dictionary) -> void:
 	var sim := _sim()
+	_take_all_in(r)
 	var rigs := rigs_of(r.id)
 	for v in rigs:
 		_give_back(v)
@@ -865,6 +947,73 @@ func _settle(r: Dictionary) -> void:
 		_put_home(v)
 
 
+## Saves from before the goods had ways inside the buildings: bays from which no way leads in get another place, where
+## that is not enough also their neighbours and then everybody. One connection in each call, as it takes a moment.
+## A connection that comes about by itself: only where roads lead already, and the first vehicle belongs to it.
+func link(a: Building, b: Building) -> Dictionary:
+	for type: String in candidates(a, b):
+		var pair := _pair(a, b, type)
+		if pair.is_empty():
+			continue
+		var sim := _sim()
+		var r := {"id": sim._new_id(), "a": a.id, "b": b.id, "type": type, "bays": [[pair[0]], [pair[1]]], "error": "", "sent": 0, "flow": 0.0, "day": 0, "auto": true}
+		routes[r.id] = r
+		_bays_moved()
+		sim.nav.dirty = true
+		route_added.emit(r)
+		buy(r.id, true)
+		return r
+	return {}
+
+
+## Returns how far it is, 1 when all is done.
+var old_bays := false
+var _mend := []
+var _mend_turn := 0
+var _mend_all := 1
+var _quick := false          ## no new plans for a whole house only for one bay more
+
+
+func mend() -> float:
+	if not old_bays:
+		return 1.0
+	if _mend.is_empty():
+		var bad := _without_ways()
+		_mend_turn += 1
+		if bad.is_empty() or _mend_turn > 3:
+			old_bays = false
+			return 1.0
+		var ids := bad.map(func(r: Dictionary) -> int: return r.id)
+		var rest := routes.values().filter(func(r: Dictionary) -> bool: return not r.id in ids)
+		if _mend_turn == 1:
+			rest = []
+		elif _mend_turn == 2:
+			rest = rest.filter(func(r: Dictionary) -> bool: return bad.any(func(x: Dictionary) -> bool: return x.a in [r.a, r.b] or x.b in [r.a, r.b]))
+		_mend = bad + rest   # who has no place chooses first
+		_mend_all = _mend.size()
+		for r: Dictionary in _mend:
+			_take_all_in(r)
+			r.bays = [[], []]
+		_bays_moved()
+	else:
+		_quick = true
+		_settle(_mend.pop_front())
+		_quick = false
+	return (_mend_turn - float(_mend.size()) / _mend_all) / 3.0 * 0.99
+
+
+func _without_ways() -> Array:
+	var out := []
+	for r: Dictionary in routes.values():
+		var gone: bool = r.bays[0].is_empty() or r.bays[1].is_empty()
+		for e in 2:
+			var lost: Array = BayWays.live(_sim(), _sim().buildings[[r.a, r.b][e]]).lost
+			gone = gone or r.bays[e].any(func(y: Dictionary) -> bool: return lost.any(func(id: String) -> bool: return id.begins_with(BayWays.name_of(y) + " ")))
+		if gone:
+			out.append(r)
+	return out
+
+
 func _still_on_roads(l: Leg) -> bool:
 	for i in range(0, l.count(), 6):
 		if l.lane[i] >= 2:
@@ -880,7 +1029,8 @@ func _still_on_roads(l: Leg) -> bool:
 func _fixed_bays() -> void:
 	var sim := _sim()
 	for b: Building in sim.buildings.values():
-		if b.def_id == "truck_depot":
+		if b.role in ["truck_depot", "raw_yard"]:
+			sim._fit_trucks(b)
 			var list := []
 			for y: Dictionary in stalls.get(b.id, []):
 				var now := _bay(b, y.side, y.x, "lorry")
@@ -898,11 +1048,24 @@ func _fixed_bays() -> void:
 			var old: Array = gates.get(b.id, [])
 			var keep := _bay(b, old[0].side, old[0].x, "armour") if not old.is_empty() else {}
 			gates[b.id] = [] if keep.is_empty() else [keep]
-			if keep.is_empty():
-				var at := places(b, "armour", b.pos, 0, [3, 0, 2])
-				at.sort_custom(func(p: Dictionary, q: Dictionary) -> bool: return absf(p.x) + (0 if p.side == 3 else 60) < absf(q.x) + (0 if q.side == 3 else 60))
+			var held: bool = not keep.is_empty() and Assembly.is_door(b.def_id, keep.side, keep.x)
+			if held and b.role == "vehicle_assembly" and keep.side == 3 and keep.x > -Assembly.CORNER + 0.1 and b.rollout.is_empty():
+				held = false   # perhaps a new road allows a shorter way
+			if not held:
+				var at := places(b, "armour", b.pos)
 				if not at.is_empty():
 					gates[b.id] = [at[0]]
+
+
+## Where armour leaves or enters a building, empty while no road is near.
+func gate(id: int) -> Dictionary:
+	var l: Array = gates.get(id, [])
+	return l[0] if not l.is_empty() else {}
+
+
+## Can lorries reach this yard from the highway?
+func has_stall(b: Building) -> bool:
+	return not b.highway_path.is_empty() and not stalls.get(b.id, []).is_empty()
 
 
 ## Lorries stand side by side, beginning at one end of the front.
@@ -910,7 +1073,7 @@ func _stall_places(b: Building) -> Array:
 	var out := []
 	var w := slot_of("lorry")
 	var others := all_bays()
-	for side: int in sides(b.def_id):
+	for side: int in ([0, 2, 3, 1] if b.role == "raw_yard" else sides(b.def_id)):   # the front stays free for other bays
 		var room := Lanes.width(b, side) * 0.5 - w * 0.5 - 0.4
 		var used := _used(b.id, side)
 		var x := -room
@@ -977,6 +1140,8 @@ func advance(dt: float) -> void:
 						_look(v)
 			"load", "unload":
 				v.t -= dt
+				if v.type == "lorry" and v.state == "unload":
+					_supply(v)
 				if v.t <= 0.0 and (_tick + v.id) % 3 == 0:
 					_handled(v)
 			"drive":
@@ -988,7 +1153,111 @@ func advance(dt: float) -> void:
 			"away":
 				if v.route and (_tick + v.id) % 20 == 0:
 					_put_home(v)
+	for r: Dictionary in routes.values():
+		if (_tick + int(r.id)) % 10 == 0:
+			_put_out(r, dt * 10.0)
 	traffic.advance(dt)
+
+
+# ======================================================= goods at the bays ==
+## The people of a house carry goods to a bay before a vehicle takes them. They are out of the stock from then on.
+## {list: pallets, t: seconds until the last one stands at the front, go: nothing more is added}
+const CARRY := 10.0          ## seconds for one more pallet
+const FIRST := 20.0          ## seconds for the first one
+const WORTH := 0.1           ## a pallet so full is brought out early, it is topped up until a vehicle takes it
+const BACK := 0.5            ## the same for what a vehicle takes along on its way back
+const LAST := 3.0            ## times its patience after which a vehicle takes what there is
+const FAR := 28.0             ## the same among the long shelves of the warehouse
+const GUN_OUT := 40.0        ## a gun on its platform from its place to the bay
+const ROLL := 5.0            ## seconds a pallet rolls to the front
+const SWAP := {"tugger": 6.0, "truck": 2.0}   ## what was unloaded rolls in before the next load comes out, 3 for forklifts
+
+
+func stage(r: Dictionary, e: int, i: int) -> Dictionary:
+	var l: Array = r.get_or_add("stage", [[], []])[e]
+	while l.size() <= i:
+		l.append({"list": [], "t": 0.0, "go": false})
+	return l[i]
+
+
+func _put_out(r: Dictionary, dt: float) -> void:
+	var sim := _sim()
+	var e2: Array = [sim.buildings[r.a], sim.buildings[r.b]]
+	var rigs := rigs_of(r.id)
+	for e in 2:
+		var from: Building = e2[e]
+		var to: Building = e2[1 - e]
+		var at := {}   # bays where a vehicle stands or will stand
+		for v in rigs:
+			if v.state == "drive":
+				if v.side != e:
+					at[v.goal] = v
+			elif v.side == e and v.state in ["wait", "unload"]:
+				at[v.bay] = v
+		for i in r.bays[e].size():
+			var st := stage(r, e, i)
+			st.t = maxf(0.0, st.t - dt)
+			if not st.list.is_empty() and st.list.any(func(p: Array) -> bool: return sim.capacity_for(to, p[0]) <= 0 or not sim.gives(from, p[0])):
+				_take_in(r, e, i)
+				continue
+			if st.go or r.error != "" or rigs.is_empty() or not (at.has(i) or (at.is_empty() and i == 0)):
+				continue
+			_top_up(from, to, st.list)
+			var v: Rig = at.get(i)
+			var here := v != null and v.state == "wait"
+			if e == 1 and here and st.list.is_empty():   # nobody waits for something to take back
+				continue
+			var worth := BACK if e == 1 else (WORTH if not here or not st.list.is_empty() or v.idle < _patience(v) else 0.0)
+			var go := _gather(from, to, r.type, st.list, worth)
+			for p: Array in go.list:
+				from.add(p[0], -p[1])
+				sim._bump(to.inbound, p[0], p[1])
+				sim._reserve(to, p[0], p[1])
+				st.list.append(p)
+				st.t = maxf(st.t, GUN_OUT) if Fleet.LOADS[Defs.base_of(p[0])].get("gun", false) else maxf(st.t, (FAR if from.role == "warehouse" else FIRST) - CARRY) + CARRY
+			if go.full or (here and not st.list.is_empty() and ((v.idle > _patience(v) * 0.6 and go.share > 0.25) or v.idle > _patience(v) * LAST)):
+				st.go = not st.list.is_empty()
+				st.t = maxf(st.t, ROLL) if st.go else st.t
+
+
+## A pallet that is not full yet gets what has been made since it was brought out.
+func _top_up(from: Building, to: Building, list: Array) -> void:
+	var sim := _sim()
+	for p: Array in list:
+		var n := mini(Fleet.pallet(p[0]) - int(p[1]), from.count(p[0]))
+		if n > 0 and not _yields(from, to, p[0]):
+			n = mini(n, sim.capacity_for(to, p[0]) - to.count(p[0]) - int(to.inbound.get(p[0], 0)))
+			if n > 0:
+				from.add(p[0], -n)
+				sim._bump(to.inbound, p[0], n)
+				sim._reserve(to, p[0], n)
+				p[1] = int(p[1]) + n
+
+
+## The longer the way, the better it has to be used.
+func _patience(v: Rig) -> float:
+	return clampf(v.leg.length / 12.0, 4.0, 18.0) if v.side == 0 and v.leg else 2.0
+
+
+## Goods that stand ready go back into the house.
+func _take_in(r: Dictionary, e: int, i: int) -> void:
+	var sim := _sim()
+	var st := stage(r, e, i)
+	for p: Array in st.list:
+		if sim.buildings.has([r.b, r.a][e]):
+			sim._bump(sim.buildings[[r.b, r.a][e]].inbound, p[0], -p[1])
+		if sim.buildings.has([r.a, r.b][e]):
+			sim.buildings[[r.a, r.b][e]].add(p[0], p[1])
+	st.list = []
+	st.t = 0.0
+	st.go = false
+
+
+func _take_all_in(r: Dictionary) -> void:
+	for e in 2:
+		for i in r.get("stage", [[], []])[e].size():
+			_take_in(r, e, i)
+	r.erase("stage")
 
 
 func _take_home(v: Rig) -> void:
@@ -1012,14 +1281,21 @@ func ends(v: Rig) -> Array:
 func _look(v: Rig) -> void:
 	if routes[v.route].error != "":
 		return
-	var e := ends(v)
-	if _room_ahead(v):   # no use in loading early when every bay over there is taken
-		var go := _gather(e[0], e[1], v.type)
-		var wait := clampf(v.leg.length / 12.0, 4.0, 18.0) if v.side == 0 else 2.0   # the longer the way, the better it has to be used
-		if not go.list.is_empty() and (go.full or (v.idle > wait and go.share > 0.25) or v.idle > wait * 2.0):
-			_take(v, e[0], e[1], go.list)
-			return
-	if v.side == 1 and v.idle > 2.0:
+	if v.idle < 0.0:
+		return
+	var st := stage(routes[v.route], v.side, v.bay)
+	if st.go:
+		if st.t <= 0.0 and _room_ahead(v):   # no use in loading early when every bay over there is taken
+			var e := ends(v)
+			_top_up(e[0], e[1], st.list)
+			v.load = st.list
+			st.list = []
+			st.go = false
+			v.state = "load"
+			v.t = handling(v.type, v.load.size())
+			v.fit = v.t
+		return
+	if v.side == 1 and v.idle > 2.0 and st.list.is_empty():
 		_leave(v)
 
 
@@ -1037,8 +1313,9 @@ func _room_ahead(v: Rig) -> bool:
 	return left > 0
 
 
-## What fits on the next trip: {list: pallets, full, share: 0..1}.
-func _gather(from: Building, to: Building, type: String) -> Dictionary:
+## What else fits on the next trip: {list: pallets, full, share: 0..1}. ready: what stands at the bay already.
+## worth: how full a pallet has to be.
+func _gather(from: Building, to: Building, type: String, ready := [], worth := 0.0) -> Dictionary:
 	var sim := _sim()
 	var list := []
 	var left := {}
@@ -1050,6 +1327,10 @@ func _gather(from: Building, to: Building, type: String) -> Dictionary:
 	var free := all
 	var full := true
 	var share := 0.0
+	for p: Array in ready:
+		free -= all / Fleet.places(type, p[0])
+		full = full and p[1] == Fleet.pallet(p[0])
+		share += float(p[1]) / Fleet.pallet(p[0]) / Fleet.places(type, p[0])
 	while free > 0.01:
 		var best := ""
 		var low := 1.0
@@ -1067,6 +1348,9 @@ func _gather(from: Building, to: Building, type: String) -> Dictionary:
 			full = false
 			break
 		var n := mini(Fleet.pallet(best), mini(left[best], room))
+		if n < Fleet.pallet(best) * worth:
+			left[best] = 0
+			continue
 		full = full and n == Fleet.pallet(best)
 		list.append([best, n])
 		left[best] -= n
@@ -1099,22 +1383,10 @@ static func handling(type: String, pallets: int) -> float:
 		"tugger":
 			return 2.0 + 1.3 * pallets
 		"lorry":
-			return 5.0
+			return 3.0 + 4.0 * pallets
 		"heavy", "telehandler":
 			return 6.0
 	return 4.5
-
-
-func _take(v: Rig, from: Building, to: Building, list: Array) -> void:
-	var sim := _sim()
-	v.load = list
-	for p: Array in list:
-		from.add(p[0], -p[1])
-		sim._bump(to.inbound, p[0], p[1])
-		sim._reserve(to, p[0], p[1])
-	v.state = "load"
-	v.t = handling(v.type, list.size())
-	v.fit = v.t
 
 
 func _handled(v: Rig) -> void:
@@ -1122,6 +1394,8 @@ func _handled(v: Rig) -> void:
 		_start_lorry(v)
 		return
 	if v.state == "load":
+		var e := ends(v)
+		_top_up(e[0], e[1], v.load)   # while the road is not free
 		_leave(v)
 		return
 	var sim := _sim()
@@ -1134,7 +1408,7 @@ func _handled(v: Rig) -> void:
 		r.day = int(r.day) + int(p[1])
 	v.load = []
 	v.state = "wait"
-	v.idle = 0.0
+	v.idle = 0.0 if stage(r, v.side, v.bay).list.is_empty() else -float(SWAP.get(v.type, 3.0))
 	_look(v)
 
 
@@ -1150,6 +1424,7 @@ func _leave(v: Rig) -> void:
 	var to: Dictionary = r.bays[1 - v.side][i]
 	var t := _leg(v.type, from, to, v.face)
 	if not t.is_empty() and traffic.start(v, t[0]):
+		_wear(v)
 		v.way = [v.type, from, to, v.face]
 		v.goal = i
 		v.face = t[1]
@@ -1161,6 +1436,7 @@ func _arrived(v: Rig) -> void:
 	traffic.settle(v)
 	if v.type == "armour":
 		sim.buildings[v.goal].add(v.key, 1)
+		Assembly.enter(sim.buildings[v.goal], v.key)
 		_drop(v)
 	elif v.type == "lorry":
 		var b: Building = sim.buildings[v.owner]
@@ -1169,11 +1445,15 @@ func _arrived(v: Rig) -> void:
 			t.state = "away"
 			t.t = 7.0
 			for k: String in t.cargo:
-				sim._deliver(k, t.cargo[k], Vector3(Geo.road_x(Geo.HZ - 20.0), 0, Geo.HZ - 20.0))
+				sim._deliver(k, t.cargo[k], Geo.v3(Geo.road_point(RoadNet.AWAY - 50.0)))
 			t.cargo = {}
 			v.load = []
 			v.state = "away"
 			traffic.lift(v)
+		elif not v.load.is_empty():   # a supplier
+			v.state = "unload"
+			v.t = 3.0 + PALLET_TIME * v.load.size()
+			v.fit = v.t
 		else:
 			t.state = "idle"
 			v.state = "wait"
@@ -1190,11 +1470,31 @@ func _arrived(v: Rig) -> void:
 			v.fit = v.t
 
 
+## A trip wears the roads it uses, the repairs are paid at once.
+func _wear(v: Rig) -> void:
+	var sim := _sim()
+	var run := v.leg.metres()
+	var what := "tracks_now" if Fleet.spec(v.type).has("tracks") else "wheels_now"
+	var cost := 0.0
+	for id: int in run:
+		var r: Dictionary = sim.roads.get(id, {})
+		if not r.is_empty():
+			r[what] = float(r.get(what, 0.0)) + run[id] * float(Fleet.spec(v.type).load)
+			cost += run[id] * Fleet.wear(v.type, r.kind)
+	if cost > 0.0:
+		sim.spend(cost, "Road repairs")
+
+
 func new_day() -> void:
+	for r: Dictionary in _sim().roads.values():
+		for k: String in ["wheels", "tracks"]:
+			r[k] = lerpf(r.get(k, 0.0), r.get(k + "_now", 0.0), 0.3)
+			r[k + "_now"] = 0.0
 	var cost := 0.0
 	for v: Rig in traffic.rigs.values():
 		if v.route:
-			cost += Fleet.TYPES[v.type].run
+			var e := ends(v)
+			cost += Fleet.TYPES[v.type].run * (1.0 - maxf(_sim().aid(e[0], "motor"), _sim().aid(e[1], "motor")))
 	if cost > 0.0:
 		_sim().spend(cost, "Vehicles")
 	for r: Dictionary in routes.values():
@@ -1217,24 +1517,48 @@ func lorry_ready(depot: int, slot: int) -> bool:
 
 func send_lorry(depot: int, slot: int, goods: Dictionary) -> void:
 	var v := _lorry(depot, slot)
-	v.load = []
-	for k: String in goods:
-		v.load.append([k, goods[k]])
+	v.load = _pallets(goods)
 	v.state = "load"
-	v.t = handling("lorry", 1)
+	v.t = handling("lorry", v.load.size())
 	v.fit = v.t
+
+
+const PALLET_TIME := 7.0     ## seconds the two forklifts of a yard need for each pallet from a supplier
+
+
+static func _pallets(goods: Dictionary) -> Array:
+	var out := []
+	for k: String in goods:
+		for i in ceili(float(goods[k]) / Fleet.pallet(k)):
+			out.append([k, mini(Fleet.pallet(k), int(goods[k]) - i * Fleet.pallet(k))])
+	return out
+
+
+## A supplier's lorry gives its pallets to the yard, one after the other.
+func _supply(v: Rig) -> void:
+	var left := clampi(ceili((v.t - 1.0) / PALLET_TIME), 0, v.load.size())
+	var b: Building = _sim().buildings[v.owner]
+	while v.load.size() > left:
+		var p: Array = v.load.pop_back()
+		b.add(p[0], p[1])
+		var t: Dictionary = b.trucks[v.slot]
+		t.cargo[p[0]] = int(t.cargo.get(p[0], 0)) - int(p[1])
+		if t.cargo[p[0]] <= 0:
+			t.cargo.erase(p[0])
 
 
 func _start_lorry(v: Rig) -> void:
 	var y: Dictionary = stalls[v.owner][v.slot]
 	var t := _leg("lorry", y, {"out": true}, 1)
 	if not t.is_empty() and traffic.start(v, t[0]):
+		_wear(v)
+		_sim().buildings[v.owner].trucks[v.slot].state = "out"
 		v.way = ["lorry", y, {"out": true}, 1]
 		v.state = "drive"
 
 
 ## A lorry comes back over the hills. False while there is no room on the highway.
-func return_lorry(depot: int, slot: int) -> bool:
+func return_lorry(depot: int, slot: int, goods := {}) -> bool:
 	var v := _lorry(depot, slot)
 	if v == null or slot >= stalls.get(depot, []).size():
 		return false
@@ -1242,7 +1566,9 @@ func return_lorry(depot: int, slot: int) -> bool:
 	var t := _leg("lorry", {"out": true}, y, 1)
 	if t.is_empty() or not traffic.start(v, t[0]):
 		return false
+	_wear(v)
 	v.way = ["lorry", {"out": true}, y, 1]
+	v.load = _pallets(goods)
 	v.state = "drive"
 	return true
 
@@ -1262,6 +1588,7 @@ func send_armour(from: Building, st: Building, key: String) -> bool:
 	if not traffic.start(v, t[0]):
 		traffic.remove(v)
 		return false
+	_wear(v)
 	v.goal = st.id
 	v.state = "drive"
 	_sim()._bump(st.inbound, key, 1)
@@ -1284,6 +1611,10 @@ func from_dict(d: Dictionary) -> void:
 	dirty = false
 	for r: Dictionary in d.routes:
 		routes[r.id] = r
+		for e in 2:
+			for st: Dictionary in r.get("stage", [[], []])[e]:
+				for p: Array in st.list:
+					_sim()._bump(_sim().buildings[[r.b, r.a][e]].inbound, p[0], p[1])
 	stalls = d.stalls
 	gates = d.gates
 	lanes.rebuild(_sim().net, _sim().roads)

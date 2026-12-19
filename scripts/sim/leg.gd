@@ -4,8 +4,8 @@ extends RefCounted
 ## go, and where it must not stop. Vehicles only ever move along such lines, so a wheel never slides sideways.
 
 const STEP := 0.5
-const LANE := 1.8                ## middle of a lane to the middle of the road
-const HIGHWAY_LANE := 2.35
+const LANE := 1.75               ## middle of a lane to the middle of the road
+const HIGHWAY_LANE := 1.75       ## the same on the forest road
 const SIDE_PULL := 1.5           ## sideways acceleration a driver accepts, m/s²
 const BRAKE := 1.3
 
@@ -15,12 +15,14 @@ var yaw := PackedFloat32Array()      ## heading of the body, as an angle of (x, 
 var bend := PackedFloat32Array()     ## curvature of the line, positive to the right
 var gear := PackedInt32Array()       ## 1 forwards, -1 in reverse
 var vmax := PackedFloat32Array()
+const STREET := 22.0
 var keep := PackedByteArray()        ## 1 = keep clear: junctions, the mouths of bays, tight bends
 var lane := PackedInt32Array()       ## road * 2 + direction, -1 away from roads
 var trail := []                      ## per trailer: PackedVector3Array of x, z, heading
 var length := 0.0
 var guarded := false
 
+var _metres := {}                    ## road -> metres on it
 var _discs := {}                     ## sample -> circles
 var _cells := {}                     ## sample -> [circle, cell, circle, cell, ...]
 var _axis := PackedFloat32Array()    ## circles of the body along its axis
@@ -53,6 +55,15 @@ func at(list: PackedFloat32Array, s: float) -> float:
 	var f := clampf(s / STEP, 0.0, list.size() - 1.001)
 	var i := int(f)
 	return lerpf(list[i], list[i + 1], f - i)
+
+
+## How far it goes on each road: {id: metres}.
+func metres() -> Dictionary:
+	if _metres.is_empty():
+		for on in lane:
+			if on > 1:
+				_metres[on >> 1] = float(_metres.get(on >> 1, 0.0)) + STEP
+	return _metres
 
 
 func index(s: float) -> int:
@@ -220,9 +231,13 @@ func guard(spots: Array) -> void:
 		long = maxf(long, absf(a))
 	var w := float(Fleet.spec(type).width)
 	var tight := 1.0 / 30.0 if w > 3.0 else (1.0 / 15.0 if w > 2.0 or not trail.is_empty() else 1.0)
+	# in a bend to the right the front swings over the middle of the road, where the others come towards it
+	var swing := 2.0 * maxf(LANE * 2.0 - radius - 1.5, 0.05) / (long * long) if w > 2.0 else 1.0
 	var n := pos.size()
 	for i in n:
-		keep[i] = 1 if lane[i] < 0 or gear[i] < 0 or absf(bend[i]) > tight else 0
+		keep[i] = 1 if lane[i] < 0 or gear[i] < 0 or absf(bend[i]) > tight or bend[i] > swing else 0
+	var mouths := PackedByteArray()   # places that are only before somebody's yard
+	mouths.resize(n)
 	for z: Array in near:
 		var at: Vector2 = z[0]
 		var r2: float = z[1] * z[1]
@@ -237,8 +252,21 @@ func guard(spots: Array) -> void:
 				for q in discs(i):
 					if Vector2(q.x, q.y).distance_squared_to(at) < r2:
 						keep[i] = 1
+						mouths[i] = 1 if z.size() > 2 else 0
+						break
+			elif z.size() < 3 and mouths[i]:
+				for q in discs(i):
+					if Vector2(q.x, q.y).distance_squared_to(at) < r2:
+						mouths[i] = 0
 						break
 			i += 1
+	# along a street with one yard beside the other they stop in front of them now and then, or only one could be on it
+	var since := 0
+	for i in n:
+		since = 0 if keep[i] == 0 else since + 1
+		if mouths[i] and since * STEP > STREET:
+			keep[i] = 0
+			since = 0
 
 
 # ================================================================ geometry ==

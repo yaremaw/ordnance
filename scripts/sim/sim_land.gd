@@ -9,13 +9,11 @@ signal building_changed(b: Building)
 signal power_changed
 signal roads_changed(lines: Array, added: bool)
 signal zone_changed(id: int)
-signal mover_added(m: Dictionary)
-signal mover_removed(id: int)
 signal test_started
 signal test_finished(result: Dictionary)
 signal exploded(pos: Vector3, power: float)
 signal event_fired(ev: Dictionary)
-signal directive_done(index: int)
+signal grown(stage: int)
 signal orders_changed
 signal models_changed
 signal toast(kind: String, text: String)
@@ -24,9 +22,8 @@ signal sold(pos: Vector3, amount: float)
 var buildings := {}   ## id -> Building
 var pylons := {}      ## id -> {id, pos: Vector2}
 var cables := {}      ## id -> {id, a, b}, ends are buildings or pylons
-var roads := {}       ## id -> {id, pts: PackedVector2Array}
+var roads := {}       ## id -> {id, pts: PackedVector2Array, kind: see Defs.ROADS, wheels, tracks: metres × weight a day, *_now: today}
 var zones := {}       ## id -> PackedVector2Array, the corners of the proving ground
-var movers := {}      ## id -> {id, kind, key, pts, len, s, speed, owner}: ships on their way out
 var next_id := 1
 var nav := Nav.new(self)
 var net := RoadNet.new()
@@ -37,9 +34,16 @@ var sandbox := false
 var money := 0.0
 var ledger := {}
 var permit := 0
-var unlocked := {}
 var test := {}
-var train := {"state": "away", "x": 0.0, "t": 4.0, "cargo": {}}
+const SUPPLY := 8            ## pallets on the lorry of a supplier
+const LOAD_HEAVY := 9.0      ## seconds for a gun or a vehicle with the gantry crane
+const LOAD_CRATES := 4.0     ## for each pallet that goes into a wagon
+const GUN_REST := 70.0       ## a gun that has just come needs so long to its place under the crane
+var gun_rest := 0.0
+var _guns_were := 0
+var train := {"state": "away", "x": 0.0, "t": 4.0, "cargo": {}}   ## see Trains
+var trains := Trains.new(self)
+var rail := RailNet.new(self)   ## the works railway the player lays
 var _topology_dirty := true
 var _nets := {}
 
@@ -67,7 +71,7 @@ func can_pay(amount: float) -> bool:
 
 
 func unlock(id: String) -> bool:
-	return sandbox or unlocked.has(id)
+	return sandbox or Company.stage_of(id) <= int(get("stage"))
 
 
 func count_def(def_id: String) -> int:
@@ -85,6 +89,14 @@ func first_of(def_id: String) -> Building:
 	return null
 
 
+## The first building that does a kind of work, whatever its size.
+func first_role(role: String) -> Building:
+	for b: Building in buildings.values():
+		if b.role == role:
+			return b
+	return null
+
+
 static func _bump(d: Dictionary, k: String, n: int) -> void:
 	var v := int(d.get(k, 0)) + n
 	if v <= 0:
@@ -97,16 +109,10 @@ static func _bump(d: Dictionary, k: String, n: int) -> void:
 ## Moves special buildings to where they must stand. Returns [position, yaw].
 static func snap(def_id: String, p: Vector2, yaw: float) -> Array:
 	var h: Vector2 = Defs.BUILDINGS[def_id].size * 0.5
-	if def_id == "rail_station":
-		var x := clampf(p.x, -Geo.HX + h.x + 8.0, Geo.rail_end() - h.x - 4.0)
-		var d := Geo.rail_dir(x)
-		return [Vector2(x, Geo.rail_z(x)) + Vector2(-d.y, d.x) * (h.y + 3.0), -d.angle()]
-	if def_id == "shipyard":
-		var z := clampf(p.y, -Geo.HZ + 70.0, Geo.HZ - 70.0)
-		# the mean direction of the shore over the width of the yard
-		var d := Vector2(h.y * 2.0, -(Geo.coast_x(z + h.y) - Geo.coast_x(z - h.y))).normalized()
-		return [Vector2(Geo.coast_x(z), z) - d * (h.x - 24.0), -d.angle()]
-	return [Vector2(clampf(p.x, -Geo.HX + 6.0, Geo.HX - 6.0), clampf(p.y, -Geo.HZ + 6.0, Geo.HZ - 6.0)), yaw]
+	if def_id in Rails.AT_TRACK:
+		var x := clampf(p.x, Geo.LAND.position.x + h.x + 8.0, Geo.LAND.end.x - h.x - 8.0)
+		return Rails.beside(x, h, def_id != "rail_station")
+	return [p.clamp(Geo.LAND.position + Vector2.ONE * 6.0, Geo.LAND.end - Vector2.ONE * 6.0), yaw]
 
 
 static func probe(def_id: String, p: Vector2, yaw: float) -> Building:
@@ -132,7 +138,7 @@ func building_at(p: Vector2, grow := 0.0) -> Building:
 	return null
 
 
-## Distance to the closest road surface or the highway, 0 on it.
+## Distance to the closest road surface or the forest road, 0 on it.
 func road_gap(p: Vector2) -> float:
 	var d := Geo.road_distance(p) - Geo.HIGHWAY_W
 	for r: Dictionary in roads.values():
@@ -160,21 +166,33 @@ static func encloses(outer: PackedVector2Array, inner: PackedVector2Array) -> bo
 
 
 ## Empty string when the building can stand here, otherwise the reason it cannot.
-func check_place(def_id: String, p: Vector2, yaw: float) -> String:
+func check_place(def_id: String, p: Vector2, yaw: float, instead := 0) -> String:
 	var d: Dictionary = Defs.BUILDINGS[def_id]
 	if d.has("limit") and count_def(def_id) >= int(d.limit):
 		return "You can only have one"
+	if def_id in Rails.HELPERS:
+		var st: Building = call("first_of", "rail_station")
+		if st == null:
+			return "Needs the railway station"
+		if st.pos.distance_to(p) > Rails.NEAR:
+			return "Too far from the railway station"
 	var b := probe(def_id, p, yaw)
+	if d.get("rail_stop", false):
+		var why := rail.check_stop(b)
+		if why != "":
+			return why
+	elif rail.blocks(b):
+		return "A railway track is in the way"
 	var tight := b.poly(0.6)
 	var corners := b.poly()
 	for c in corners:
-		if not Geo.inside(c) and def_id != "shipyard":
+		if not Geo.inside(c):
 			return "Outside your land"
 	for o: Building in buildings.values():
 		if o.pos.distance_to(p) < o.half.length() + b.half.length() + 1.0 and Building.overlap(tight, o.poly(0.6)):
 			return "Too close to the %s" % o.def.name
 	for y: Dictionary in transport.all_bays():
-		if buildings[y.b].pos.distance_to(p) < b.half.length() + 70.0 and Building.overlap(tight, transport.pad(y)):
+		if y.b != instead and buildings[y.b].pos.distance_to(p) < b.half.length() + 70.0 and Building.overlap(tight, transport.pad(y)):
 			return "A loading bay is in the way"
 	for q: Dictionary in pylons.values():
 		if b.distance(q.pos) < 1.2:
@@ -193,10 +211,8 @@ func check_place(def_id: String, p: Vector2, yaw: float) -> String:
 		if zid == 0 or not encloses(zones[zid], corners):
 			return "Must be inside a proving ground"
 		for q in rim:
-			if d.has("sea") and Geo.shore(q) > -3.0:
-				return "Must float on water"
-			if not d.has("sea") and Geo.is_water(q):
-				return "Must stand on land"
+			if Geo.is_rough(q):
+				return _rough_reason(q)
 		if zone_structs(zid).size() >= int(permit_info().slots):
 			return "No structure slots left. Upgrade the permit"
 	else:
@@ -204,19 +220,31 @@ func check_place(def_id: String, p: Vector2, yaw: float) -> String:
 			return "Reserved for the proving ground"
 		for q in rim:
 			if Geo.road_distance(q) < Geo.HIGHWAY_W + 2.0:
-				return "Too close to the highway"
-			if def_id != "rail_station" and Geo.rail_distance(q) < Geo.RAIL_W + 1.5:
-				return "Too close to the railway"
-			if def_id != "shipyard" and Geo.is_water(q):
-				return "Must stand on land"
+				return "Too close to the forest road"
+			if Geo.is_cut_off(q):
+				return "Behind the old railway no road gets there"
+			if not def_id in Rails.AT_TRACK and Geo.rail_distance(q) < Geo.RAIL_W + 1.5:
+				return _rail_reason()
+			if Geo.is_rough(q):
+				return _rough_reason(q)
 	return "" if can_pay(d.cost) else "Not enough money"
+
+
+func _rough_reason(p: Vector2) -> String:
+	return "Must stand on land" if Geo.is_water(p) else "Not in a bog" if Geo.bog(p) > 0.3 else "The hill is too steep"
+
+
+func _rail_reason() -> String:
+	return "Too close to the railway" if count_def("rail_station") else "The old railway bed runs here"
 
 
 func build(def_id: String, p: Vector2, yaw: float) -> Building:
 	if check_place(def_id, p, yaw) != "":
 		return null
 	spend(Defs.BUILDINGS[def_id].cost, "Construction")
-	return _place(def_id, p, yaw)
+	var b := _place(def_id, p, yaw)
+	set("wanted", int(get("wanted")) + b.slots())
+	return b
 
 
 func _place(def_id: String, p: Vector2, yaw: float) -> Building:
@@ -224,14 +252,28 @@ func _place(def_id: String, p: Vector2, yaw: float) -> Building:
 	b.id = _new_id()
 	if b.def.has("recipes"):
 		b.recipe = b.def.recipes[0]
-	if def_id == "truck_depot":
+	if b.role in ["truck_depot", "raw_yard"]:
 		_fit_trucks(b)
+	if b.role == "raw_yard":
+		b.wait = 100000.0   # the first lorries are on the way at once
+		b.import_kind = _scarce()
 	b.sell = b.def.cat == "logistics"
 	buildings[b.id] = b
 	sections.enter(b)
 	_changed()
+	set("_links_due", true)
 	building_added.emit(b)
 	return b
+
+
+## The material that somebody here needs and nobody buys yet.
+func _scarce() -> String:
+	for b: Building in buildings.values():
+		if b.recipe != "":
+			for k: String in b.rec.in:
+				if k in Defs.RAW and not buildings.values().any(func(o: Building) -> bool: return o.role == "raw_yard" and o.import_kind == k):
+					return k
+	return "steel"
 
 
 func _changed() -> void:
@@ -241,8 +283,9 @@ func _changed() -> void:
 
 
 func _fit_trucks(b: Building) -> void:
-	while b.trucks.size() < int(Defs.TRUCKS[b.level - 1].count):
-		b.trucks.append({"state": "idle", "t": 0.0, "cargo": {}})
+	var yard := b.role == "raw_yard"   # the lorries of its suppliers come from outside
+	while b.trucks.size() < (b.level * int(b.def.get("suppliers", 1)) if yard else int(Defs.lorries(b.def, b.level).count)):
+		b.trucks.append({"state": "away" if yard else "idle", "t": 0.0, "cargo": {}})
 
 
 func refund_of(b: Building) -> float:
@@ -251,60 +294,58 @@ func refund_of(b: Building) -> float:
 
 func demolish(id: int) -> void:
 	var b: Building = buildings.get(id)
-	if b == null or b.def_id == "hq":
+	if b == null or b.role == "hq":
 		return
+	earn(refund_of(b), "Construction")
+	_gone(b)
+
+
+func _gone(b: Building) -> void:
+	var id := b.id
 	transport.forget_building(id)
+	rail.forget_building(id)
+	call("_forget_pipes", id)
 	for cid: int in cables.keys():
 		if cables[cid].a == id or cables[cid].b == id:
 			cables.erase(cid)
-	for mid: int in movers.keys():
-		if movers[mid].get("owner", 0) == id:
-			_drop_mover(mid)
-	if b.def_id == "rail_station":
-		train = {"state": "away", "x": 0.0, "t": 4.0, "cargo": {}}
 	if not test.is_empty() and (test.from == id or test.to == id):
 		test = {}
 		test_finished.emit({})
-	earn(refund_of(b), "Construction")
 	buildings.erase(id)
 	sections.leave(b)
 	_changed()
+	set("_links_due", true)
 	building_removed.emit(b)
 	power_changed.emit()
 
 
-func _drop_mover(id: int) -> void:
-	movers.erase(id)
-	mover_removed.emit(id)
-
-
 # =============================================================== transport ==
 func has_outputs(b: Building) -> bool:
-	return b.def_id in ["raw_yard", "warehouse"] or (b.def.has("recipes") and b.def_id != "shipyard")
+	return b.role in ["raw_yard", "warehouse"] or b.def.has("recipes")
 
 
 func has_inputs(b: Building) -> bool:
-	return b.def.has("recipes") or b.def_id in ["warehouse", "truck_depot", "rail_station"]
+	return b.def.has("recipes") or b.role in ["warehouse", "truck_depot", "rail_station"]
 
 
 ## Could this good ever come from this building?
 func makes(b: Building, key: String) -> bool:
-	if Defs.PRODUCTS.has(key) and (Defs.PRODUCTS[key].ship == "sea" or Fleet.self_driving(key)):
+	if Defs.PRODUCTS.has(key) and Fleet.self_driving(key):
 		return false
-	if b.def_id == "raw_yard":
+	if b.role == "raw_yard":
 		return key == b.import_kind
-	if b.def_id == "warehouse":
+	if b.role == "warehouse":
 		return true
 	return b.def.has("recipes") and key in b.def.recipes and (Defs.ITEMS.has(key) or unlock(key))
 
 
 ## Could this building ever need this good?
 func wants(b: Building, key: String) -> bool:
-	if b.def_id == "warehouse":
+	if b.role == "warehouse":
 		return not (Defs.PRODUCTS.has(key) and Defs.PRODUCTS[key].ship != "light")
-	if b.def_id in ["truck_depot", "rail_station"]:
-		return Defs.PRODUCTS.has(key) and unlock(key) and Defs.PRODUCTS[key].ship in (["light"] if b.def_id == "truck_depot" else ["light", "heavy"])
-	return b.def.has("recipes") and b.def.recipes.any(func(r: String) -> bool: return Defs.RECIPES[r].in.has(key) and (Defs.ITEMS.has(r) or unlock(r)))
+	if b.role in ["truck_depot", "rail_station"]:
+		return Defs.PRODUCTS.has(key) and unlock(key) and Defs.PRODUCTS[key].ship in (["light"] if b.role == "truck_depot" else ["light", "heavy"])
+	return b.def.has("recipes") and b.def.recipes.any(func(r: String) -> bool: return Defs.recipe(b.def, r).in.has(key) and (Defs.ITEMS.has(r) or unlock(r)))
 
 
 # ============================================================= power lines ==
@@ -345,14 +386,14 @@ func check_span(a: int, to: Vector2, b := 0) -> String:
 
 
 func check_pylon(p: Vector2) -> String:
-	if not Geo.inside(p) or Geo.is_water(p):
+	if not Geo.inside(p) or Geo.is_rough(p):
 		return "Cannot stand here"
 	if building_at(p, 1.2):
 		return "Space is taken"
 	if road_gap(p) < 0.8:
 		return "A road is in the way"
 	if Geo.rail_distance(p) < Geo.RAIL_W + 0.5:
-		return "Too close to the railway"
+		return _rail_reason()
 	if zone_at(p):
 		return "Reserved for the proving ground"
 	for y: Dictionary in transport.all_bays():
@@ -420,7 +461,7 @@ func _refresh_topology() -> void:
 	for b: Building in buildings.values():
 		b.net = -1
 		b.road_link = b.def.cat != "range" and net.entry(b) >= 0
-		if b.def_id == "truck_depot":
+		if b.role in ["truck_depot", "raw_yard"]:
 			b.highway_path = net.way_out(b)
 	if transport.dirty:
 		transport.refresh()
@@ -430,6 +471,19 @@ func _refresh_topology() -> void:
 			if not adj.has(p[0]):
 				adj[p[0]] = []
 			adj[p[0]].append(p[1])
+	for s: Building in buildings.values():   # generators and substations feed what stands around them
+		if not (s.def.has("feeds") or s.role == "substation" and adj.has(s.id)):
+			continue
+		for b: Building in buildings.values():
+			if b == s or not (takes_power(b) or b.def.has("feeds")) or s.distance(b.edge(s.pos)) > float(s.def.get("feeds", 60.0)):
+				continue
+			if not s.def.has("feeds") and adj.has(b.id):
+				continue
+			for q: Array in [[s.id, b.id], [b.id, s.id]]:
+				if not adj.has(q[0]):
+					adj[q[0]] = []
+				adj[q[0]].append(q[1])
+	call("_refresh_help")
 	_nets = {}
 	var n := 0
 	var seen := {}
@@ -453,7 +507,11 @@ func _refresh_topology() -> void:
 # =================================================================== roads ==
 const JOIN := 5.0          ## a road end this close to another road is joined to it
 const SCRAP := 1.0         ## no pieces shorter than this
-const ROAD_BEND := 9.0     ## tightest radius of a road
+const ROAD_BEND := 8.0     ## tightest radius of a road that the player draws, a lorry needs as much
+const KINK := 0.35         ## radians: roads that meet at more than this keep their corner, less is smoothed
+const OWN_BEND := 8.0      ## the same for the short roads that come with a connection
+const MEET := 40.0         ## degrees between two roads of a junction, at least
+const APART := 12.0        ## metres from one junction to the next, at least
 
 
 ## What a road point would connect to: {kind: "end" | "road" | "highway", pos, id, s}, empty on open ground.
@@ -476,13 +534,21 @@ func road_spot(p: Vector2, reach := JOIN, list := roads) -> Dictionary:
 				out = {"kind": "road", "pos": q, "id": r.id, "s": Way.along(r.pts, q)}
 	if Geo.road_distance(p) < maxf(reach, Geo.HIGHWAY_W) and (out.is_empty() or Geo.road_distance(p) < best):
 		out = {"kind": "highway", "pos": RoadNet.highway_at(p), "id": 0, "s": 0.0}
+	if not out.is_empty():   # no second junction right beside one that is there
+		best = APART
+		var at: Vector2 = out.pos
+		for r: Dictionary in list.values():
+			for e: int in [0, -1]:
+				if r.pts[e].distance_to(at) < best and (r.id == out.id if out.id else Geo.road_distance(r.pts[e]) < 1.0):
+					best = r.pts[e].distance_to(at)
+					out = {"kind": "end", "pos": r.pts[e], "id": r.id, "s": 0.0}
 	return out
 
 
 ## Works out a road without building it: joins its ends, rounds the corner where it continues another road, and cuts
-## every road it crosses. Returns {error, line, cost, blocker, pieces: lines of the new road, change: {id: lines}}.
-func plan_road(pts: PackedVector2Array, free := false) -> Dictionary:
-	var out := {"error": "", "line": pts, "cost": 0.0, "blocker": null, "pieces": [], "change": {}, "rounded": []}
+## every road it crosses. Returns {error, line, kind, cost, blocker, pieces: lines of the new road, change: {id: lines}}.
+func plan_road(pts: PackedVector2Array, free := false, kind := "gravel", bend := ROAD_BEND) -> Dictionary:
+	var out := {"error": "", "line": pts, "kind": kind, "cost": 0.0, "blocker": null, "pieces": [], "change": {}, "rounded": []}
 	if Geo.length(pts) < 4.0:
 		out.error = "Too short"
 		return out
@@ -502,14 +568,19 @@ func plan_road(pts: PackedVector2Array, free := false) -> Dictionary:
 			if spot.kind == "road":
 				cuts[spot.id] = cuts.get(spot.id, []) + [spot.s]
 			elif spot.kind == "end" and Geo.road_distance(spot.pos) > 1.0:
-				var r := _round_join(line, e, spot.pos, now)
-				if not r.is_empty():
+				var r := _round_join(line, e, spot.pos, now, bend)
+				if r.has("error"):
+					if not free:
+						out.error = r.error
+				elif not r.is_empty():
 					line = r.line
 					now[r.id].pts = r.other
 					out.change[r.id] = [r.other]
 					out.rounded.append(r.id)
 	if Geo.length(line) < 4.0:
 		out.error = "Too short"
+	if out.error != "":
+		out.line = line
 		return out
 	# crossings close to the end of another road go through that end
 	var own := []
@@ -525,35 +596,32 @@ func plan_road(pts: PackedVector2Array, free := false) -> Dictionary:
 					continue
 				var node: Vector2 = r.pts[0] if h[1] < lr * 0.5 else r.pts[-1]
 				if pass_ == 1:
-					if h[2].distance_to(node) > 4.0 or not node in through:
+					if h[2].distance_to(node) > 8.0 or not node in through:
 						own.append(h[0])
 						cuts[r.id] = cuts.get(r.id, []) + [h[1]]
-				elif minf(h[1], lr - h[1]) < 4.0 and h[0] > 7.0 and h[0] < l - 7.0 and not node in through:
+				elif minf(h[1], lr - h[1]) < 8.0 and h[0] > APART and h[0] < l - APART and not node in through:
 					through.append(node)
 					if h[2].distance_to(node) > 0.05:
-						var a := Way.cut(line, 0.0, h[0] - 6.0)
-						a.append(node)
-						a.append_array(Way.cut(line, h[0] + 6.0, l))
-						line = a
+						line = _shift(line, Way.along(line, node), node)
 					break
 	for node in through:
 		own.append(Way.along(line, node))
 	var zs := []
 	var box := Geo.bounds(line, 8.0)
-	var z := box.position.y
-	while z <= box.end.y:
-		zs.append(Vector2(Geo.road_x(z), z))
-		z += 2.0
+	var u := maxf(Geo.road_u(box.end), 0.0)
+	while u <= Geo.road_u(box.position):
+		zs.append(Geo.road_point(u))
+		u += 2.0
 	var len_ := Geo.length(line)
 	if zs.size() > 1:
 		for h: Array in Way.hits(line, PackedVector2Array(zs)):
 			if not ((joined[0] and h[0] < 3.0) or (joined[1] and h[0] > len_ - 3.0)):
 				own.append(h[0])
 	out.line = line
-	out.cost = len_ * Defs.ROAD_COST
-	if not free:
-		_judge_road(out, now)
+	out.cost = len_ * Defs.ROADS[kind].cost
 	own.sort()
+	if not free:
+		_judge_road(out, now, own, cuts, bend)
 	var last := 0.0
 	for s: float in own + [len_]:
 		if s == len_ or (s - last > SCRAP and len_ - s > SCRAP):
@@ -576,19 +644,40 @@ func plan_road(pts: PackedVector2Array, free := false) -> Dictionary:
 
 ## Moves the end of a line (0 = first, 1 = last point) to a place nearby.
 static func _pull(line: PackedVector2Array, e: int, to: Vector2) -> PackedVector2Array:
-	var l := Way.flip(line) if e == 0 else line
-	var d := l[-1].distance_to(to)
-	if d > 0.02:
-		var part := Way.cut(l, 0.0, Geo.length(l) - d * 1.5 - 0.5)
-		l = part if not part.is_empty() else PackedVector2Array([l[0]])
-	else:
-		l = l.slice(0, -1)
-	l.append(to)
-	return Way.flip(l) if e == 0 else l
+	return _shift(line, 0.0 if e == 0 else Geo.length(line), to)
+
+
+## Leads a line through a place nearby. The whole stretch before and behind it gives way, so there is no kink.
+static func _shift(line: PackedVector2Array, at: float, to: Vector2) -> PackedVector2Array:
+	var total := Geo.length(line)
+	var move := to - Way.at(line, at)
+	var out := Geo.resample(line, 2.0)
+	var wide := sqrt(240.0 * move.length()) + 2.0   # the radius of this bend is about 40 m
+	var s := 0.0
+	var old := out.duplicate()
+	var best := 0
+	for i in out.size():
+		if i > 0:
+			s += old[i].distance_to(old[i - 1])
+		var room := at if s < at else total - at
+		var off := absf(s - at)
+		if room < wide:   # too short for that: it turns as a whole
+			out[i] += move * clampf(1.0 - off / maxf(room, 0.01), 0.0, 1.0)
+		else:
+			out[i] += move * (1.0 - smoothstep(0.0, wide, off))
+		if out[i].distance_squared_to(to) < out[best].distance_squared_to(to):
+			best = i
+	if at <= 0.0:
+		best = 0
+	elif at >= total - 0.01:
+		best = out.size() - 1
+	out[best] = to
+	return out
 
 
 ## A road that goes on from the end of another one at an angle: the corner becomes a curve shared by both.
-func _round_join(line: PackedVector2Array, e: int, node: Vector2, now: Dictionary) -> Dictionary:
+## {} when there is nothing to round, {error} when the corner is too sharp for a road.
+func _round_join(line: PackedVector2Array, e: int, node: Vector2, now: Dictionary, bend: float) -> Dictionary:
 	var other := {}
 	for r: Dictionary in now.values():
 		for k: int in [0, -1]:
@@ -600,11 +689,14 @@ func _round_join(line: PackedVector2Array, e: int, node: Vector2, now: Dictionar
 		return {}
 	var mine := line if e == 0 else Way.flip(line)
 	var turn := absf((-Way.dir(other.pts, 0.6)).angle_to(Way.dir(mine, 0.6)))
-	if turn < 0.05 or turn > 1.95:
+	if turn < 0.05:
 		return {}
-	var room := minf(Geo.length(mine), Geo.length(other.pts)) * 0.45
-	for t: float in [18.0, 14.0, 10.0, 6.0, 3.0]:
-		if t > room:
+	if turn > KINK:   # a corner is a corner, exactly as it was drawn
+		return {}
+	var why := "No room for the curve, leave more distance"
+	for r: float in [30.0, 24.0, 19.0, 15.0, 12.0, 8.0]:
+		var t := maxf(r * tan(turn * 0.5), 2.0)
+		if r < bend or t > Geo.length(mine) * 0.8 or t > Geo.length(other.pts) * 0.6:
 			continue
 		var a := Way.at(other.pts, t)
 		var b := Way.at(mine, t)
@@ -613,7 +705,11 @@ func _round_join(line: PackedVector2Array, e: int, node: Vector2, now: Dictionar
 		if x != null and x.distance_to(node) < t * 0.5:
 			c = x
 		var curve := Way.bend(a, c, b, 1.0)
-		if building_near(curve, Geo.ROAD_W + 0.3) != null or Way.tightest(curve) < 5.0:
+		if Way.tightest(curve) < bend * 0.9:
+			continue
+		var near := building_near(curve, Geo.ROAD_W + 0.3)
+		if near:
+			why = "The %s leaves no room for the curve" % near.def.name
 			continue
 		var half := Geo.length(curve) * 0.5
 		var his := Way.cut(other.pts, t, INF)
@@ -622,7 +718,7 @@ func _round_join(line: PackedVector2Array, e: int, node: Vector2, now: Dictionar
 		var rest := Way.cut(curve, half, INF)
 		rest.append_array(Way.cut(mine, t, INF).slice(1))
 		return {"id": other.id, "other": Way.flip(first) if other.flip else first, "line": rest if e == 0 else Way.flip(rest)}
-	return {}
+	return {"error": why}
 
 
 ## The first building closer than grow to a line.
@@ -638,15 +734,21 @@ func building_near(line: PackedVector2Array, grow: float) -> Building:
 
 
 ## Writes into the plan why the road cannot run here.
-func _judge_road(plan: Dictionary, now: Dictionary) -> void:
+func _judge_road(plan: Dictionary, now: Dictionary, own: Array, cuts: Dictionary, bend: float) -> void:
 	var line := Geo.resample(plan.line, 3.0)
 	for p in line:
-		if not Geo.inside(p, -12.0):
+		if not Geo.inside(p, 8.0):
 			plan.error = "Outside your land"
+		elif Geo.is_cut_off(p):
+			plan.error = "No road leads over the railway"
 		elif Geo.shore(p) < 12.0:
 			plan.error = "Too close to the water"
+		elif Geo.hill(p) < Geo.ROAD_W + 1.0:
+			plan.error = "The hill is too steep"
+		elif Geo.bog(p) > 0.3:
+			plan.error = "Not through a bog"
 		elif Geo.rail_distance(p) < Geo.RAIL_W + Geo.ROAD_W:
-			plan.error = "Too close to the railway"
+			plan.error = _rail_reason()
 		elif zone_at(p):
 			plan.error = "Reserved for the proving ground"
 		if plan.error != "":
@@ -677,12 +779,60 @@ func _judge_road(plan: Dictionary, now: Dictionary) -> void:
 			run = run + 1 if d < near else 0
 			var most := 22.0 if run == i + 1 else 44.0
 			if run * 3.0 > most or (i == line.size() - 1 and run * 3.0 > 22.0):
-				plan.error = "Too close along another road" if id else "Too close along the highway"
+				plan.error = "Too close along another road" if id else "Too close along the forest road"
 				return
-	if Way.tightest(plan.line) < ROAD_BEND - 4.5:
-		plan.error = "The bend is too tight"
-	elif not can_pay(plan.cost):
+	var tight := Way.tightest(plan.line)
+	if tight < bend * 0.92:
+		plan.error = "The bend is too tight, %d m of radius and at least %d" % [floori(tight), roundi(bend)]
+		return
+	plan.error = _judge_meeting(plan.line, now, own, cuts)
+	if plan.error != "":
+		return
+	if not can_pay(plan.cost):
 		plan.error = "Not enough money"
+
+
+## Roads that meet have to do so at an open angle and not right beside another junction.
+func _judge_meeting(line: PackedVector2Array, now: Dictionary, own: Array, cuts: Dictionary) -> String:
+	var total := Geo.length(line)
+	var last := -INF
+	for s: float in [0.0] + own + [total]:
+		var p := Way.at(line, s)
+		var mine := []
+		if s > SCRAP:
+			mine.append(Way.at(line, maxf(s - 9.0, 0.0)) - p)
+		if s < total - SCRAP:
+			mine.append(Way.at(line, minf(s + 9.0, total)) - p)
+		var theirs := []
+		for r: Dictionary in now.values():
+			if not Geo.bounds(r.pts, 1.5).has_point(p) or Geo.distance_to_line(p, r.pts) > 1.2:
+				continue
+			var at := Way.along(r.pts, p)
+			var all := Geo.length(r.pts)
+			if at > SCRAP:
+				theirs.append(Way.at(r.pts, maxf(at - 9.0, 0.0)) - p)
+			if at < all - SCRAP:
+				theirs.append(Way.at(r.pts, minf(at + 9.0, all)) - p)
+		if Geo.road_distance(p) < 1.2:
+			for u: float in ([9.0] if Geo.road_u(p) < 3.0 else [-9.0, 9.0]):
+				theirs.append(Geo.road_point(Geo.road_u(p) + u) - p)
+		for u: Vector2 in mine:
+			for v: Vector2 in theirs:
+				var a := rad_to_deg(absf(u.angle_to(v)))
+				if a < MEET:
+					return "Roads must meet at %d° or more, this is %d°" % [roundi(MEET), floori(a)]
+		if not theirs.is_empty():
+			if s - last < APART - 0.5:
+				return "Too close to another junction"
+			last = s
+	for id: int in cuts:
+		var all := Geo.length(now[id].pts)
+		var from := 0.0
+		for s: float in cuts[id] + [all]:
+			if s - from > SCRAP and s - from < APART - 0.5 and all - APART > 0.0:
+				return "Too close to another junction"
+			from = s
+	return ""
 
 
 ## Can a road run along these points?
@@ -691,8 +841,8 @@ func check_road(pts: PackedVector2Array) -> String:
 
 
 ## Returns the id of the first new piece, 0 when the road is not possible.
-func build_road(pts: PackedVector2Array) -> int:
-	var plan := plan_road(pts)
+func build_road(pts: PackedVector2Array, kind := "gravel") -> int:
+	var plan := plan_road(pts, false, kind)
 	if plan.error != "":
 		return 0
 	spend(plan.cost, "Construction")
@@ -710,11 +860,12 @@ func _lay(plan: Dictionary) -> int:
 		roads[id].pts = parts[0]
 		for i in range(1, parts.size()):
 			var k := _new_id()
-			roads[k] = {"id": k, "pts": parts[i]}
+			roads[k] = roads[id].duplicate()
+			roads[k].merge({"id": k, "pts": parts[i]}, true)
 	var first := 0
 	for p: PackedVector2Array in plan.pieces:
 		var k := _new_id()
-		roads[k] = {"id": k, "pts": p}
+		roads[k] = {"id": k, "pts": p, "kind": plan.kind}
 		if first == 0:
 			first = k
 	return first
@@ -725,7 +876,7 @@ func undo_road(before: Dictionary, cost: float) -> void:
 	earn(cost, "Construction")
 	var lines := []
 	for id: int in roads:
-		if not before.has(id) or before[id].pts != roads[id].pts:
+		if not before.has(id) or before[id].pts != roads[id].pts or before[id].get("kind") != roads[id].get("kind"):
 			lines.append(roads[id].pts)
 	roads = before
 	_roads_moved(lines, false)
@@ -736,7 +887,7 @@ func _weave_roads() -> void:
 	var old := roads.values()
 	roads = {}
 	for r: Dictionary in old:
-		var plan := plan_road(r.pts, true)
+		var plan := plan_road(r.pts, true, "asphalt")
 		if plan.error == "":
 			_lay(plan)
 
@@ -745,14 +896,51 @@ func remove_road(id: int) -> void:
 	var r: Dictionary = roads.get(id, {})
 	if r.is_empty():
 		return
-	earn(Geo.length(r.pts) * Defs.ROAD_COST * 0.5, "Construction")
+	earn(road_worth(r), "Construction")
 	roads.erase(id)
 	_roads_moved([r.pts], false)
+
+
+## What comes back for a road.
+func road_worth(r: Dictionary) -> float:
+	return Geo.length(r.pts) * float(Defs.ROADS[r.kind].cost) * 0.5
+
+
+func road_open(kind: String) -> bool:
+	return Defs.ROADS[kind].needs == "" or unlock(Defs.ROADS[kind].needs)
+
+
+## Repairs a day with the traffic of the last days, if the road had this surface.
+func road_upkeep(r: Dictionary, kind: String) -> float:
+	return float(r.get("wheels", 0.0)) * Defs.ROADS[kind].wheels + float(r.get("tracks", 0.0)) * Defs.ROADS[kind].tracks
+
+
+## A new surface for the price of the new one less what the old one is worth. Below 0 money comes back.
+func repave_cost(id: int, kind: String) -> float:
+	return Geo.length(roads[id].pts) * float(Defs.ROADS[kind].cost) - road_worth(roads[id])
+
+
+func check_repave(id: int, kind: String) -> String:
+	if roads[id].kind == kind:
+		return "%s already" % Defs.ROADS[kind].name
+	if not road_open(kind):
+		return "Not available yet"
+	return "" if can_pay(repave_cost(id, kind)) else "Not enough money"
+
+
+func repave(id: int, kind: String) -> bool:
+	if check_repave(id, kind) != "":
+		return false
+	spend(repave_cost(id, kind), "Construction")
+	roads[id].kind = kind
+	_roads_moved([roads[id].pts], true)
+	return true
 
 
 ## lines: the roads that are new, or that are gone.
 func _roads_moved(lines: Array, added: bool) -> void:
 	_changed()
+	set("_links_due", true)
 	roads_changed.emit(lines, added)
 
 
@@ -772,14 +960,14 @@ func beside_road(def_id: String, p: Vector2) -> Array:
 			best = q.distance_to(p)
 			at = q
 			line = r.pts
-	var want := h.y + (Transport.SETBACK + (1.5 if def_id == "truck_depot" else 0.0) if d.cat in ["production", "logistics"] else Geo.ROAD_W + 4.0)
+	var want := h.y + Transport.setback(def_id)
 	var hq := RoadNet.highway_at(p)
 	if hq.distance_to(p) - Geo.HIGHWAY_W + Geo.ROAD_W < best:
 		best = hq.distance_to(p)
 		at = hq
-		line = PackedVector2Array([RoadNet.highway_at(hq - Vector2(0, 8)), hq, RoadNet.highway_at(hq + Vector2(0, 8))])
+		line = PackedVector2Array([RoadNet.highway_on(hq, -8.0), hq, RoadNet.highway_on(hq, 8.0)])
 		want += Geo.HIGHWAY_W - Geo.ROAD_W
-	if best > want + 5.0:
+	if best > want + 4.0:
 		return []
 	# the middle lines of all roads around, with their half width
 	var near := []
@@ -789,7 +977,7 @@ func beside_road(def_id: String, p: Vector2) -> Array:
 			if box.has_point(q):
 				near.append([q, Geo.ROAD_W + 1.2])
 	for i in range(-20, 21):
-		var q := RoadNet.highway_at(at + Vector2(0, i * 4.0))
+		var q := RoadNet.highway_on(at, i * 4.0)
 		if box.has_point(q):
 			near.append([q, Geo.HIGHWAY_W + 2.4])
 	var others := buildings.values().filter(func(b: Building) -> bool: return b.pos.distance_to(at) < b.half.length() + h.length() * 2.0 + 40.0)
@@ -852,12 +1040,18 @@ func check_zone(poly: PackedVector2Array) -> Dictionary:
 	res.cost = maxf(0.0, fresh) * Defs.ZONE_COST
 	var rim := Geo.resample(poly + PackedVector2Array([poly[0]]), 6.0)
 	for p in rim:
-		if not Geo.inside(p, -70.0 if unlock("sea_target") and Geo.is_water(p) else 0.0):
+		if not Geo.inside(p):
 			res.error = "Outside your land"
-		elif Geo.is_water(p) and not unlock("sea_target"):
-			res.error = "Sea ranges unlock with the Shipyard"
+		elif Geo.is_water(p):
+			res.error = "Not over the water"
+		elif Geo.hill(p) < 1.0:
+			res.error = "Not on a hill"
 		elif Geo.road_distance(p) < Geo.HIGHWAY_W + 3.0 or Geo.rail_distance(p) < Geo.RAIL_W + 3.0:
-			res.error = "Too close to the highway or the railway"
+			res.error = "Too close to the forest road or the railway"
+		elif Geo.is_cut_off(p):
+			res.error = "Behind the old railway no road gets there"
+	if Geometry2D.is_point_in_polygon(Geo.LAKE, poly):
+		res.error = "Not around the lake"
 	if res.error != "":
 		return res
 	for r: Dictionary in roads.values():
@@ -873,7 +1067,7 @@ func check_zone(poly: PackedVector2Array) -> Dictionary:
 		if b.def.cat == "range":
 			if res.id and not encloses(poly, b.poly()):
 				res.error = "Would leave the %s outside" % b.def.name
-		elif not Geometry2D.intersect_polygons(poly, b.poly(Defs.ZONE_CLEARANCE if b.def.cat == "people" or b.def_id == "hq" else 1.0)).is_empty():
+		elif not Geometry2D.intersect_polygons(poly, b.poly(Defs.ZONE_CLEARANCE if b.def.cat == "people" or b.role == "hq" else 1.0)).is_empty():
 			res.error = "Too close to the %s" % b.def.name
 	if res.error != "":
 		return res

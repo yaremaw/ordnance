@@ -9,6 +9,7 @@ var hud: Hud
 var sim: Sim
 var title := ""
 var body: VBoxContainer
+var foot: VBoxContainer       ## stays in view below the part that scrolls, for the one button that matters
 var live: Array[Callable] = []
 var _title_label: Label
 var _scroll: ScrollContainer
@@ -20,15 +21,23 @@ func setup(h: Hud) -> SidePanel:
 	sim = h.sim
 	custom_minimum_size.x = WIDTH
 	mouse_filter = Control.MOUSE_FILTER_STOP
+	theme_type_variation = "Frame"
 	body = UiKit.col([], 12)
-	_title_label = UiKit.title(title)
-	var head := UiKit.row([_title_label, UiKit.spacer(), UiKit.button("", h.close_panel, "Ghost", "close", "Close (Esc)")])
+	_title_label = UiKit.caps(title, 17, UiKit.CREAM)
+	_title_label.clip_text = true
+	_title_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var head := UiKit.row([UiKit.spacer(6, 1), _title_label, UiKit.button("", h.close_panel, "Dark", "close", "Close (Esc)")], 4)
 	var pad := MarginContainer.new()
 	pad.add_theme_constant_override("margin_right", 12)
 	body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	pad.add_child(body)
 	_scroll = UiKit.scroll(pad)
-	add_child(UiKit.col([head, _scroll], 10))
+	var sheet := UiKit.panel(_scroll, "Sheet")
+	sheet.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	foot = UiKit.col([], 6)
+	foot.visible = false
+	add_child(UiKit.col([head, sheet, foot], 3))
 	rebuild()
 	UiKit.pop_in(self)
 	return self
@@ -49,7 +58,9 @@ func _rebuild() -> void:
 	var y := _scroll.scroll_vertical
 	live.clear()
 	UiKit.clear(body)
+	UiKit.clear(foot)
 	_build()
+	foot.visible = foot.get_child_count() > 0
 	_title_label.text = title
 	tick()
 	_scroll.set_deferred("scroll_vertical", y)
@@ -61,7 +72,7 @@ func tick() -> void:
 	# only as tall as it needs to be
 	var low := hud.panel_floor(get_parent_control().get_global_rect().end.x - WIDTH - 14.0)
 	var room := get_viewport_rect().size.y - 76.0 - low
-	var want := body.get_combined_minimum_size().y + _scroll.global_position.y - global_position.y + 18.0
+	var want := body.get_combined_minimum_size().y + _scroll.global_position.y - global_position.y + 20.0 + (foot.get_combined_minimum_size().y + 3.0 if foot.visible else 0.0)
 	offset_bottom = -low - maxf(0.0, room - want)
 
 
@@ -71,7 +82,7 @@ func _build() -> void:
 
 # ---------------------------------------------------------------- parts ------
 func section(text: String, note := "") -> void:
-	var h := UiKit.row([UiKit.label(text, 15, UiKit.INK, true, 600)])
+	var h := UiKit.row([UiKit.caps(text, 14, UiKit.INK)])
 	if note != "":
 		h.add_child(UiKit.spacer())
 		h.add_child(UiKit.label(note, 13, UiKit.INK2))

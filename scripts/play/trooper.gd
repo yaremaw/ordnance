@@ -70,7 +70,7 @@ var _bomb: MeshInstance3D
 
 func _ready() -> void:
 	collision_layer = 4
-	collision_mask = 1 | 2 | 8
+	collision_mask = 1 | 2 | 8 | Arena.LIMITS
 	floor_max_angle = deg_to_rad(52)
 	floor_snap_length = 0.45
 	_capsule.radius = 0.28
@@ -159,7 +159,7 @@ func _physics_process(dt: float) -> void:
 	move_and_slide()
 	if is_on_wall() and is_on_floor() and want.length() > 0.5:
 		_step_up(want.normalized())
-	var ground := Geo.height(global_position.x, global_position.z)
+	var ground := Geo.surface(Geo.v2(global_position))
 	if global_position.y < ground - 0.3:
 		global_position.y = ground + 0.05
 		velocity.y = 0.0

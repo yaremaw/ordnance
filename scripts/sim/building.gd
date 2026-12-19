@@ -4,7 +4,7 @@ extends RefCounted
 
 const SAVED := ["id", "def_id", "pos", "yaw", "stock", "recipe", "spec", "progress", "active", "retool", "level",
 	"priority", "crew_xp", "condition", "auto_service", "pace", "heat", "import_kind", "boost", "sell", "trucks",
-	"wait", "cooldown", "working", "section"]
+	"wait", "cooldown", "working", "section", "line", "rollout", "refits"]
 
 var id := 0
 var def_id := ""
@@ -32,6 +32,9 @@ var sell := false        ## dispatch buildings: also sell goods nobody ordered
 var trucks := []         ## [{state, t, cargo}]
 var wait := 0.0
 var cooldown := 0.0
+var line := []           ## assembly halls: what stands at each station, "" = nothing, see Assembly
+var rollout := []        ## finished vehicles on the grounds, the first one is the furthest: [{key, s, v, row}]
+var refits := []         ## modernisations it has, see Defs.REFITS
 var section := 0         ## part of the plant, see Sections
 # derived every tick
 var power := 0.0         ## 0..1 satisfaction
@@ -44,6 +47,18 @@ var highway_path := PackedVector2Array()
 var def: Dictionary:
 	get:
 		return Defs.BUILDINGS[def_id]
+
+
+## What it does, whatever its size: "warehouse" for a shed and for a big store. See Defs.BUILDINGS "role".
+var role: String:
+	get:
+		return def.get("role", def_id)
+
+
+## The recipe it works by now. Small workshops may have one of their own.
+var rec: Dictionary:
+	get:
+		return Defs.recipe(def, recipe)
 
 
 ## Half of the footprint, along the building's own axes.

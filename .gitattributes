@@ -4,3 +4,5 @@
 *.glb binary
 *.wav binary
 *.dat binary
+assets/textures/surf_c.png filter=lfs diff=lfs merge=lfs -text
+assets/textures/surf_n.png filter=lfs diff=lfs merge=lfs -text

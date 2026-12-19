@@ -49,6 +49,10 @@ func enter(tree: SceneTree) -> void:
 	if DisplayServer.get_name() == "headless":
 		MouseGrip.cursor = FakeCursor.new()
 	await t.wait(2.5)
+	while t.current_scene == null or t.current_scene.find_children("*", "Hud", true, false).is_empty():   # an older save is being changed
+		await t.wait(0.5)
+	while DisplayServer.get_name() != "headless" and t.current_scene.get_children().any(func(n: Node) -> bool: return n is CanvasLayer and n.layer == 90):
+		await t.wait(0.5)   # the cover is still on
 	hud = t.current_scene.find_children("*", "Hud", true, false)[0]
 	w = hud.world
 	s = hud.sim

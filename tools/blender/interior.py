@@ -16,8 +16,13 @@ CUT = 1.35   # height of the walls that stay
 # =================================================================== halls ==
 def walls(m, x, y, sx, sy, h, c, gaps=(), plinth="concd", trim="ledge", cut=CUT):
     """Low wall into body, upper wall into shell. gaps: (side, centre, width) with side in n s e w."""
+    if not hasattr(m, "main"):   # the first walls are the house, see Core.trim
+        m.main = (x, y, sx, sy)
     t = 0.3
     x0, x1, y0, y1 = x - sx / 2, x + sx / 2, y - sy / 2, y + sy / 2
+    for g in gaps:   # the road comes up to the openings in the front
+        if g[0] == "s":
+            m.note("door", g[1], y0, 0, w=round(g[2], 2), **({"car": 1} if g[2] >= 2.8 else {}))
     m.part("body")
     for side in "snwe":
         a0, a1 = (x0, x1) if side in "sn" else (y0 + t, y1 - t)
@@ -31,12 +36,17 @@ def walls(m, x, y, sx, sy, h, c, gaps=(), plinth="concd", trim="ledge", cut=CUT)
             cur = at + w / 2
     m.part("shell")
     z, hh = cut, h + 0.15 - cut
+    brick = c.startswith("brick")
+    m.brickwork = (c, "brickd", h + 0.15) if brick else None
     m.box(x, y0 + t / 2, z, sx, t, hh, c, step=4).box(x, y1 - t / 2, z, sx, t, hh, c, step=4)
     m.box(x0 + t / 2, y, z, t, sy - 2 * t, hh, c, step=4).box(x1 - t / 2, y, z, t, sy - 2 * t, hh, c, step=4)
     for a in (-1, 1):
         for b in (-1, 1):
-            m.box(x + a * sx / 2, y + b * sy / 2, z, 0.26, 0.26, hh, trim)
-    m.box(x, y, 0.15 + h - 0.3, sx + 0.16, sy + 0.16, 0.3, trim)
+            m.box(x + a * (sx / 2 - 0.3), y + b * (sy / 2 - 0.3), z, 0.94, 0.94, hh, c) if brick else m.box(x + a * sx / 2, y + b * sy / 2, z, 0.26, 0.26, hh, trim)
+    if brick:   # stepped cornice
+        m.box(x, y, 0.15 + h - 0.62, sx + 0.34, sy + 0.34, 0.3, c, bottom=True).box(x, y, 0.15 + h - 0.32, sx + 0.5, sy + 0.5, 0.32, "brickd", bottom=True)
+    else:
+        m.box(x, y, 0.15 + h - 0.3, sx + 0.16, sy + 0.16, 0.3, trim)
     return m
 
 
@@ -81,9 +91,10 @@ def frame(m, x, y, sx, sy, h, step=6.5, rail=True, c="steel", part="inside"):
     return m
 
 
-def crane(m, name, x, y, sy, h, c="yellow", load=None, tag="10 t", run=None):
-    """Overhead travelling crane, its own part. Runs on the rails made by frame(). run: how far it may go along x."""
-    m.note("crane", x, y, 0, part=name, run=run or [-6, 6])
+def crane(m, name, x, y, sy, h, c="yellow", load=None, tag="10 t", run=None, low=None, stops=None):
+    """Overhead travelling crane, its own part. Runs on the rails made by frame(). run: how far it may go along x.
+    low: how far the load hangs below the bridge. stops: it goes from one of these places to the next, with its load."""
+    m.note("crane", x, y, 0, part=name, run=run or [-6, 6], **({"stops": stops} if stops else {}))
     z = h - 0.45
     half = sy / 2 - 1.04
     m.part(name, (x, y, z))
@@ -96,7 +107,7 @@ def crane(m, name, x, y, sy, h, c="yellow", load=None, tag="10 t", run=None):
     m.rail([(x + 1.0, y - half, z + 0.8), (x + 1.0, y + half, z + 0.8)], 0.8, "steell")
     ty = y + half * 0.15
     m.cbox(x, ty, z + 0.8, 1.8, 1.4, 0.45, "grey", 0.05).tube((x - 0.6, ty, z + 1.35), (x + 0.6, ty, z + 1.35), 0.24, "steel", seg=12)
-    drop = 2.1 if load else 1.3
+    drop = low or (2.1 if load else 1.3)
     for dx in (-0.1, 0.1):
         m.tube((x + dx, ty, z + 0.8), (x + dx, ty, z - drop), 0.018, "black", seg=4)
     m.cbox(x, ty, z - drop - 0.45, 0.34, 0.24, 0.45, c, 0.04)
@@ -132,22 +143,22 @@ def cnc(m, x, y, rz=0, c="smooth"):
     m.box(1.25, -1.15, 1.1, 0.5, 0.16, 0.7, "framed").box(1.25, -1.24, 1.3, 0.38, 0.02, 0.34, "blue").tube((1.25, -0.95, 1.95), (1.25, -1.15, 1.85), 0.03, "framed", seg=4)
     m.tube((1.45, -0.7, 2.2), (1.45, -0.7, 2.75), 0.04, "green", seg=6)
     m.note("work", 0.5, -1.75).note("spark", -0.35, -0.8, 1.2, c="cool")
-    m.box(-1.95, 0.2, 0.1, 0.5, 0.7, 0.9, "grey").box(-2.1, 0.2, 0.0, 0.7, 0.6, 0.35, "rollerb")   # chip conveyor and bin
+    m.box(-1.95, 0.2, 0.1, 0.5, 0.7, 0.9, "grey").box(-2.1, 0.2, 0.0, 0.7, 0.6, 0.35, "machineb")   # chip conveyor and bin
     return m.pop(o)
 
 
 def lathe(m, x, y, rz=0, l=4.2, work=0.16):
     o = m.push(x, y, 0.15, rz)
-    m.box(0, 0, 0, l, 0.9, 0.55, "rollerg").box(0, -0.12, 0.55, l * 0.92, 0.5, 0.28, "steel")
-    m.cbox(-l / 2 + 0.55, 0, 0.55, 1.1, 0.95, 0.95, "rollerg", 0.05).tube((-l / 2 + 1.1, 0, 1.1), (-l / 2 + 1.32, 0, 1.1), 0.34, "steell", seg=16)
+    m.box(0, 0, 0, l, 0.9, 0.55, "maching").box(0, -0.12, 0.55, l * 0.92, 0.5, 0.28, "steel")
+    m.cbox(-l / 2 + 0.55, 0, 0.55, 1.1, 0.95, 0.95, "maching", 0.05).tube((-l / 2 + 1.1, 0, 1.1), (-l / 2 + 1.32, 0, 1.1), 0.34, "steell", seg=16)
     m.tube((-l / 2 + 1.3, 0, 1.1), (l / 2 - 0.5, 0, 1.1), work, "steell", seg=12)
-    m.cbox(l / 2 - 0.35, 0, 0.8, 0.5, 0.45, 0.55, "rollerg", 0.04).cbox(0.1, -0.1, 0.83, 0.7, 0.8, 0.18, "steel", 0.03).box(0.1, -0.5, 0.35, 0.5, 0.2, 0.5, "grey")
+    m.cbox(l / 2 - 0.35, 0, 0.8, 0.5, 0.45, 0.55, "maching", 0.04).cbox(0.1, -0.1, 0.83, 0.7, 0.8, 0.18, "steel", 0.03).box(0.1, -0.5, 0.35, 0.5, 0.2, 0.5, "grey")
     m.box(0, 0.5, 0.55, l * 0.9, 0.05, 0.9, "grey")
     m.note("work", 0.1, -1.0).note("spark", 0.1, -0.1, 1.15, c="chips")
     return m.pop(o)
 
 
-def press(m, name, x, y, rz=0, s=1.0, c="rollerb"):
+def press(m, name, x, y, rz=0, s=1.0, c="machineb"):
     """Hydraulic press. Its ram is the part ram_<name>."""
     o = m.push(x, y, 0.15, rz)
     w = 1.15 * s
@@ -172,7 +183,7 @@ def bench(m, x, y, rz=0, l=2.6, stuff=True):
     m.box(0, 0, 0.82, l, 0.8, 0.07, "wood", bottom=True)
     for a in (-1, 1):
         m.box(a * (l / 2 - 0.08), 0, 0, 0.07, 0.7, 0.82, "framed")
-    m.box(-l / 4, 0.02, 0.35, l * 0.4, 0.66, 0.46, "rollerb").box(0, 0.38, 0.89, l, 0.04, 0.75, "grey")
+    m.box(-l / 4, 0.02, 0.35, l * 0.4, 0.66, 0.46, "machineb").box(0, 0.38, 0.89, l, 0.04, 0.75, "grey")
     if stuff:
         r = m.rnd
         m.cbox(l / 2 - 0.4, -0.2, 0.89, 0.25, 0.3, 0.24, "warn", 0.03)
@@ -204,7 +215,7 @@ def rollers(m, x0, y0, x1, y1, w=0.9, z=0.72, c="galv"):
     o = m.push((x0 + x1) / 2, (y0 + y1) / 2, 0.15, math.degrees(math.atan2(y1 - y0, x1 - x0)))
     for s in (-1, 1):
         m.box(0, s * w / 2, z - 0.16, l, 0.05, 0.2, c, bottom=True)
-    m.note("line", -l / 2, 0, z + 0.02, l=round(l, 2), w=w)
+    m._solid([(-l / 2, -w / 2, 0), (l / 2, w / 2, z)])   # too thin in parts, but nobody drives through it
     n = int(l / 0.34)
     for i in range(n):
         xx = -l / 2 + (i + 0.5) * l / n
@@ -226,9 +237,9 @@ def rack(m, x, y, l, levels=3, h=1.6, d=1.1, rz=0, loads="wood olive sandbag gre
     top = (levels - 1) * h + 0.9
     for i in range(bays + 1):
         for s in (-1, 1):
-            m.box(-l / 2 + i * w, s * d / 2, 0, 0.09, 0.07, top + 0.4, "rollerb")
+            m.box(-l / 2 + i * w, s * d / 2, 0, 0.09, 0.07, top + 0.4, "machineb")
         for k in range(levels):
-            m.box(-l / 2 + i * w, 0, 0.3 + k * h, 0.04, d, 0.04, "rollerb")
+            m.box(-l / 2 + i * w, 0, 0.3 + k * h, 0.04, d, 0.04, "machineb")
     for k in range(levels):
         z = k * h
         if k:
@@ -293,7 +304,7 @@ def engine(m, x, y, z, rz=0, s=1.0):
     o = m.push(x, y, z, rz)
     m.cbox(0, 0, 0.15 * s, 0.75 * s, 1.3 * s, 0.55 * s, "grey", 0.06)
     for k in (-1, 1):
-        m.hull([(k * a * s, b * s, zz * s) for b in (-0.6, 0.6) for a, zz in ((0.08, 0.6), (0.42, 0.45), (0.62, 0.85), (0.3, 1.0))], "rollerg")
+        m.hull([(k * a * s, b * s, zz * s) for b in (-0.6, 0.6) for a, zz in ((0.08, 0.6), (0.42, 0.45), (0.62, 0.85), (0.3, 1.0))], "maching")
         for i in range(5):
             m.tube((k * 0.55 * s, (-0.5 + i * 0.25) * s, 0.65 * s), (k * 0.72 * s, (-0.5 + i * 0.25) * s, 0.5 * s), 0.05 * s, "rust", seg=6)
         m.tube((k * 0.74 * s, -0.6 * s, 0.48 * s), (k * 0.74 * s, 0.7 * s, 0.48 * s), 0.08 * s, "rust", seg=8)
@@ -322,10 +333,10 @@ def turbine_set(m, x, y, name, s=1.0):
     m.tube((x - 6.2 * s, y, z), (x - 4.6 * s, y, z), 0.9 * s, "cream", 1.35 * s, 22).tube((x - 4.6 * s, y, z), (x - 2.6 * s, y, z), 1.35 * s, "cream", 1.35 * s, 22).tube((x - 2.6 * s, y, z), (x - 1.4 * s, y, z), 1.35 * s, "cream", 0.8 * s, 22)
     for k in (-4.6, -3.6, -2.6):
         m.tube((x + (k - 0.06) * s, y, z), (x + (k + 0.06) * s, y, z), 1.45 * s, "steel", seg=22)
-    m.tube((x + 0.3 * s, y, z), (x + 5.0 * s, y, z), 1.3 * s, "rollerg", seg=22)
+    m.tube((x + 0.3 * s, y, z), (x + 5.0 * s, y, z), 1.3 * s, "maching", seg=22)
     for k in range(7):
-        m.tube((x + (0.7 + k * 0.65) * s, y, z), (x + (0.8 + k * 0.65) * s, y, z), 1.38 * s, "rollerg", seg=22)
-    m.tube((x + 5.0 * s, y, z), (x + 6.2 * s, y, z), 0.7 * s, "grey", seg=16).box(x + 2.6 * s, y, 1.15, 5.2 * s, 2.4 * s, 0.8 * s, "rollerg").box(x - 3.6 * s, y, 1.15, 2.6 * s, 2.2 * s, 0.7 * s, "steel")
+        m.tube((x + (0.7 + k * 0.65) * s, y, z), (x + (0.8 + k * 0.65) * s, y, z), 1.38 * s, "maching", seg=22)
+    m.tube((x + 5.0 * s, y, z), (x + 6.2 * s, y, z), 0.7 * s, "grey", seg=16).box(x + 2.6 * s, y, 1.15, 5.2 * s, 2.4 * s, 0.8 * s, "maching").box(x - 3.6 * s, y, 1.15, 2.6 * s, 2.2 * s, 0.7 * s, "steel")
     for k in (-5.4, -3.2):
         m.pipe([(x + k * s, y, z + 1.0 * s), (x + k * s, y, z + 2.4 * s), (x + k * s, y + 2.6 * s, z + 2.4 * s), (x + k * s, y + 2.6 * s, 1.0)], 0.3 * s, "galv", 12, flange=1.5)
     m.part("spin_" + name, (x - 0.55 * s, y, z)).tube((x - 1.4 * s, y, z), (x + 0.3 * s, y, z), 0.24 * s, "steell", seg=10)
@@ -339,7 +350,7 @@ def walkway(m, x0, y0, x1, y1, w=1.4):
     """Painted walkway on the hall floor."""
     m.note("walk", x0 + math.copysign(0.8, x1 - x0) * (x1 != x0), (y0 + y1) / 2, 0.16, to=[round(x1 - math.copysign(0.8, x1 - x0), 2), round(-(y0 + y1) / 2, 2)])
     cx, cy, sx, sy = (x0 + x1) / 2, (y0 + y1) / 2, abs(x1 - x0) or w, abs(y1 - y0) or w
-    m.quad((cx - sx / 2, cy - sy / 2, 0.16), (cx + sx / 2, cy - sy / 2, 0.16), (cx + sx / 2, cy + sy / 2, 0.16), (cx - sx / 2, cy + sy / 2, 0.16), "rollerg")
+    m.quad((cx - sx / 2, cy - sy / 2, 0.16), (cx + sx / 2, cy - sy / 2, 0.16), (cx + sx / 2, cy + sy / 2, 0.16), (cx - sx / 2, cy + sy / 2, 0.16), "maching")
     for s in (-1, 1):
         if sx > sy:
             m.mark(cx - sx / 2, cy + s * sy / 2, cx + sx / 2, cy + s * sy / 2, 0.165, "frame")
@@ -366,11 +377,11 @@ def cabin(m, x, y, sx, sy, h=2.6, rz=0, c="white"):
 def stillage(m, x, y, rz=0, c="steel"):
     """Open steel box full of parts."""
     o = m.push(x, y, 0.15, rz)
-    m.box(0, 0, 0.12, 1.3, 1.0, 0.06, "rollerb", bottom=True)
+    m.box(0, 0, 0.12, 1.3, 1.0, 0.06, "machineb", bottom=True)
     for s in (-1, 1):
-        m.box(0, s * 0.48, 0.18, 1.3, 0.04, 0.6, "rollerb").box(s * 0.63, 0, 0.18, 0.04, 0.96, 0.6, "rollerb")
+        m.box(0, s * 0.48, 0.18, 1.3, 0.04, 0.6, "machineb").box(s * 0.63, 0, 0.18, 0.04, 0.96, 0.6, "machineb")
         for t in (-1, 1):
-            m.box(s * 0.6, t * 0.45, 0, 0.08, 0.08, 0.9, "rollerb")
+            m.box(s * 0.6, t * 0.45, 0, 0.08, 0.08, 0.9, "machineb")
     r = m.rnd
     for _ in range(9):
         m.tube((r.uniform(-0.45, 0.45), r.uniform(-0.3, 0.3), 0.55), (r.uniform(-0.45, 0.45), r.uniform(-0.3, 0.3), 0.75), 0.11, c, seg=8)
@@ -379,3 +390,280 @@ def stillage(m, x, y, rz=0, c="steel"):
 
 def duct(m, pts, r=0.3):
     return m.pipe(pts, r, "galv", 12, flange=2.4)
+
+
+# ========================================================== connected lines ==
+# Goods never come from nowhere: a forklift puts a pallet on an infeed, the goods run on rollers from cell to cell, change
+# only inside closed cells, and leave as full pallets on an outfeed. The game moves them along the notes "flow".
+LINE_Z = 0.89      # top of the rollers above the ground
+
+
+def opening(m, x, w, z0, z1, n=None):
+    """Strip curtain across an opening that looks along x."""
+    n = n or max(5, int(w / 0.15))
+    for i in range(n):
+        m.box(x + (i % 2) * 0.014, -w / 2 + (i + 0.5) * w / n, z0, 0.01, w / n * 1.04, z1 - z0, "black" if i % 5 else "yellow", bottom=True)
+    return m
+
+
+def _hood(m, x, y, z, sx, sy, h, c):
+    """Cover on top of a machine with a grille, bolts along its edge and lifting eyes."""
+    m.cbox(x, y, z, sx, sy, h, c, 0.05).box(x, y, z + h, sx * 0.62, sy * 0.6, 0.02, "framed").box(x, y, z + h + 0.02, sx * 0.56, sy * 0.52, 0.012, "grilled")
+    for a in (-1, 1):
+        m.box(x + a * sx * 0.4, y, z + h, 0.05, sy * 0.3, 0.05, "framed")
+        for b in (-1, 1):
+            m.box(x + a * (sx / 2 + 0.03), y + b * sy * 0.3, z, 0.07, 0.12, 0.06, "framed")
+    return m
+
+
+def cell(m, x, y, rz=0, l=2.6, w=2.1, h=2.2, c="grey", kind="", ow=1.3, oh=1.85, z0=0.56, ends=(1, 1), work=True, stripe="signal"):
+    """Closed machine around a roller line that runs through it along its own x axis."""
+    o = m.push(x, y, 0.15, rz)
+    side = (w - ow) / 2
+    for s in (-1, 1):
+        m.box(0, s * (ow / 2 + side / 2), 0, l, side, h, c)
+        m.box(0, s * (w / 2 + 0.012), h * 0.62, l * 0.985, 0.024, 0.13, stripe, bottom=True)
+        for i in range(1, max(2, round(l / 0.95))):   # joints between the panels
+            m.box(-l / 2 + i * l / max(2, round(l / 0.95)), s * (w / 2), 0.1, 0.025, 0.012, h - 0.24, "framed")
+        m.box(0, s * (w / 2 + 0.01), 0, l * 0.99, 0.02, 0.12, "framed")
+        if ends[0 if s < 0 else 1]:
+            opening(m, s * (l / 2 - 0.05), ow, z0, oh)
+            m.box(s * (l / 2 - 0.1), 0, oh, 0.2, ow, h - oh - 0.12, c, bottom=True)
+        else:
+            m.box(s * (l / 2 - 0.1), 0, 0, 0.2, ow, h - 0.1, c)
+        if z0 > 0.2:
+            m.box(s * (l / 2 - 0.1), 0, 0, 0.16, ow, z0 - 0.06, "framed")
+    m.box(0, 0, h - 0.12, l + 0.06, w + 0.06, 0.12, "framed", bottom=True)
+    m.box(-l * 0.12, -w / 2 - 0.02, 0.95, min(1.2, l * 0.4), 0.05, 0.6, "black", bottom=True)
+    m.box(l / 2 - 0.4, -w / 2 - 0.3, 0.0, 0.6, 0.42, 1.05, "grey").box(l / 2 - 0.4, -w / 2 - 0.42, 1.05, 0.5, 0.1, 0.42, "framed").box(l / 2 - 0.4, -w / 2 - 0.475, 1.1, 0.4, 0.012, 0.3, "blue")
+    m.tube((l / 2 - 0.2, w / 2 - 0.2, h), (l / 2 - 0.2, w / 2 - 0.2, h + 0.5), 0.04, "green", seg=6)
+    if work:
+        m.note("work", l / 2 - 0.4, -w / 2 - 1.0)
+    if kind == "mill":
+        _hood(m, -l * 0.1, 0, h, l * 0.55, w * 0.6, 0.42, "smooth").note("spark", -l * 0.12, -w / 2 - 0.1, 1.2, c="cool")
+    elif kind == "saw":
+        m.tube((0, -0.06, h + 0.25), (0, 0.06, h + 0.25), 0.62, "steell", seg=20).cbox(0, 0.4, h, 0.9, 0.6, 0.5, "maching", 0.05)
+    elif kind == "press":
+        for a in (-1, 1):
+            m.box(a * l * 0.3, 0, h, 0.3, w * 0.55, 1.5, "machineb")
+        m.cbox(0, 0, h + 1.0, l * 0.86, w * 0.7, 0.75, "machineb", 0.05).tube((0, 0, h), (0, 0, h + 1.9), 0.2, "steell", seg=12)
+    elif kind == "wash":
+        m.pipe([(-l * 0.3, 0, h), (-l * 0.3, 0, h + 1.2), (-l * 0.3, w * 0.5, h + 1.2), (-l * 0.3, w * 0.5 + 0.2, 0.2)], 0.12, "galv", 8, flange=1.4).cyl(l * 0.2, 0, h, 0.3, 0.45, "steell", seg=14)
+    elif kind == "heat":
+        n = max(2, int(l / 1.4))
+        for i in range(n):
+            m.box(-l / 2 + (i + 0.5) * l / n, -w / 2 - 0.02, 1.35, l / n * 0.6, 0.05, 0.16, "orange", "hot", bottom=True)
+        m.pipe([(l * 0.2, 0, h), (l * 0.2, 0, h + 1.8)], 0.24, "galv", 12)
+    elif kind == "fill":
+        m.cyl(-l * 0.1, 0, h, 0.16, 0.4, "steell", seg=10).cyl(-l * 0.1, 0, h + 0.35, 0.16, 0.6, "steell", 0.7, seg=18).cyl(-l * 0.1, 0, h + 0.95, 0.7, 0.75, "steell", seg=18)
+    elif kind == "test":
+        m.pipe([(0, 0.2, h), (0, 0.2, h + 1.0), (0, w * 0.5 + 0.4, h + 1.0), (0, w * 0.5 + 0.4, h + 2.6)], 0.16, "rust", 10)
+    elif kind == "pack":
+        _hood(m, 0, 0, h, l * 0.5, w * 0.5, 0.26, "grey")
+        m.tube((l * 0.36, w * 0.3, h), (l * 0.36, w * 0.3, h + 0.34), 0.05, "warn", seg=8)
+    return m.pop(o)
+
+
+def infeed(m, x, y, rz, keys, c="machineb"):
+    """Here the goods begin: a forklift sets a pallet on the table, it rolls ahead into the cell that empties it.
+    (x, y) is the table, the line starts 2 m further on. keys: goods it takes, separated by blanks, * = the case of the recipe."""
+    o = m.push(x, y, 0, rz)
+    _table(m, -0.1)
+    m.note("feed", 0, 0, 0.75, -90, keys=keys)
+    m.pop(o)
+    cell(m, x + math.cos(math.radians(rz)) * 2.0, y + math.sin(math.radians(rz)) * 2.0, rz, 2.3, 2.0, 2.15, c, "pack", work=False)
+    return m
+
+
+def outfeed(m, x, y, rz, c="maching"):
+    """Here the goods end: (x, y) is the cell that packs them, full pallets roll out on the table 2 m further on."""
+    cell(m, x, y, rz, 2.3, 2.0, 2.15, c, "pack", work=False)
+    o = m.push(x, y, 0, rz)
+    _table(m, 1.95, 180)
+    m.note("pack", 2.0, 0, 0.75, 90)
+    return m.pop(o)
+
+
+def _table(m, x, rz=0):
+    """Low roller table, open to the forks at its -x end."""
+    o = m.push(x, 0, 0.15, rz)
+    m._solid([(-0.7, -0.7, 0), (0.75, 0.7, 0.6)])
+    for s in (-1, 1):
+        m.box(0, s * 0.68, 0.46, 1.5, 0.07, 0.15, "signal", bottom=True)
+        for k in (-0.65, 0.65):
+            m.box(k, s * 0.68, 0, 0.09, 0.09, 0.46, "framed")
+    for i in range(8):
+        m.tube((-0.63 + i * 0.18, -0.64, 0.555), (-0.63 + i * 0.18, 0.64, 0.555), 0.035, "steell", seg=6, caps=False)
+    return m.pop(o)
+
+
+def flow(m, pts, items, gap=2.3, size=0.8, z=LINE_Z, **more):
+    """Tells the game how goods move. pts: the way, from inside a closed cell to inside another one.
+    items: [(item, metres where it becomes the next), ..., (item,)]. An item is the name of a model, "*" the product of the
+    recipe, "@a b c" the one of these goods that the recipe needs, "ammo:x shell:y" a different model for each recipe."""
+    v = [m.xf @ __import__("mathutils").Vector((p[0], p[1], z)) for p in pts]
+    m.note("flow", 0, 0, 0, pts=[[round(p.x, 2), round(p.z, 2), round(-p.y, 2)] for p in v],
+           items=[[i[0], round(i[1], 2) if len(i) > 1 else 9999] for i in items], gap=gap, size=size, **more)
+    return m
+
+
+def process(m, x0, x1, y, keys, item, steps, gap=2.3, size=0.8, w=0.9, c="machineb"):
+    """A whole production line along x: table, unpacking cell, machines, packing cell, table. x0, x1: the two tables.
+    steps: ("mill", length, item after it[, {"keys": goods that come in here, "s": from the side -1 or 1, "c": colour}]) is a
+    closed cell, ("bench", length) and ("robots", length, names) are open stretches with people or robots beside the rollers."""
+    o = m.push(x0, y, 0, 0 if x1 > x0 else 180)
+    l = abs(x1 - x0)
+    roll = (l - 6.3 - sum(s[1] for s in steps)) / (len(steps) + 1)
+    assert roll > 0.5, (m.name, roll)
+    infeed(m, 0, 0, 0, keys, c)
+    x, items, cur = 3.15, [], item
+    for k, s in enumerate(steps + [None]):
+        a = x
+        x += roll
+        if s is None:
+            rollers(m, a - 0.2, 0, x + 0.2, 0, w)
+            break
+        kind, n = s[0], s[1]
+        if kind == "bench":
+            rollers(m, a - 0.2, 0, x + n, 0, w)
+            for i in range(int(n / 2.7)):
+                for q in (-1, 1):
+                    bench(m, x + (i + 0.5) * n / int(n / 2.7), q * (w / 2 + 0.5), 0 if q < 0 else 180, 2.4)
+            x += n - 0.0
+            continue
+        if kind == "robots":
+            rollers(m, a - 0.2, 0, x + n, 0, w)
+            for i, name in enumerate(s[2]):
+                robot(m, name, x + (i + 0.5) * n / len(s[2]), (1 if i % 2 else -1) * (w / 2 + 0.95), 0 if i % 2 else 180, 1.0)
+            x += n
+            continue
+        e = s[3] if len(s) > 3 else {}
+        rollers(m, a - 0.2, 0, x + 0.2, 0, w)
+        cell(m, x + n / 2, 0, 0, n, e.get("w", 2.1), e.get("h", 2.2), e.get("c", "grey"), kind)
+        if "keys" in e:   # more goods come in from the side, the cells stand wall to wall
+            q = e.get("s", -1)
+            infeed(m, x + n / 2, q * (e.get("w", 2.1) / 2 + 3.13), -90 * q, e["keys"], c)
+        if s[2]:
+            items.append((cur, x + n / 2 - 2.0))
+            cur = s[2]
+        x += n
+    outfeed(m, x + 1.15, 0, 0)
+    flow(m, [(2.0, 0), (x + 1.15, 0)], items + [(cur,)], gap, size)
+    return m.pop(o)
+
+
+def track(m, pts, w=0.9, skip=()):
+    """Roller lines along a way. skip: (from, to) stretches that lie inside cells, in metres along the way."""
+    for a, b in zip(pts, pts[1:]):
+        l = math.hypot(b[0] - a[0], b[1] - a[1])
+        ux, uy = (b[0] - a[0]) / l, (b[1] - a[1]) / l
+        rollers(m, a[0] - ux * w * 0.0, a[1] - uy * w * 0.0, b[0] + ux * w * 0.5, b[1] + uy * w * 0.5, w)
+    return m
+
+
+def length(pts):
+    return sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(pts, pts[1:]))
+
+
+def slots(m, x, y, n, role, step=1.5, rz=0, high=1, levels=None, sx=1.3, sy=1.1):
+    """Marked places for pallets on the floor. Forklifts come from the -y side. role: in, out, any, gun.
+    high: pallets on top of each other. levels: heights of the shelves in a rack."""
+    o = m.push(x, y, 0, rz)
+    for i in range(n):
+        xx = i * step
+        if not levels:
+            for a in (-1, 1):
+                m.mark(xx + a * sx / 2, -sy / 2, xx + a * sx / 2, sy / 2, 0.175, w=0.07)
+            m.mark(xx - sx / 2, sy / 2, xx + sx / 2, sy / 2, 0.175, w=0.07)
+        for z in levels or [0]:
+            m.note("slot", xx, 0, 0.15 + z, r=role, h=high)
+    return m.pop(o)
+
+
+def shelves(m, x, y, l, levels=3, h=1.65, d=1.1, rz=0, role="any"):
+    """Empty pallet racking with places for what is really in stock. Open to -y."""
+    o = m.push(x, y, 0.15, rz)
+    bays = max(1, round(l / 2.8))
+    w = l / bays
+    top = (levels - 1) * h + 0.9
+    for i in range(bays + 1):
+        for s in (-1, 1):
+            m.box(-l / 2 + i * w, s * d / 2, 0, 0.09, 0.07, top + 0.5, "machineb")
+        for k in range(levels):
+            m.box(-l / 2 + i * w, 0, 0.3 + k * h, 0.04, d, 0.04, "machineb")
+    for k in range(1, levels):
+        for s in (-1, 1):
+            m.box(0, s * d / 2, k * h - 0.12, l, 0.05, 0.12, "rust", bottom=True)
+    for i in range(bays):
+        for a in (-0.25, 0.25):
+            for k in range(levels):
+                m.note("slot", -l / 2 + (i + 0.5 + a) * w, 0, k * h, r=role, h=1)
+    return m.pop(o)
+
+
+def hoist(m, name, x, y, sy, h, run, c="yellow", tag="32 t", load=None, stops=None):
+    """Crane in four parts that the game drives: the bridge, its trolley, the rope (one metre, drawn out) and the hook.
+    They hang at x and y, the hook at the height of the trolley. run: from where to where the bridge may go.
+    stops: [x, y, height of the hook] between which it goes to and fro by itself, with a ladle."""
+    z = h - 0.45
+    half = sy / 2 - 1.04
+    m.note("hoist", x, y, z, part=name, run=run, span=round(half - 1.2, 2),
+           **({"stops": [[a, r, -b] for a, b, r in stops]} if stops else {}))
+    m.part("crane_" + name, (x, y, z))
+    for dx in (-0.75, 0.75):
+        m.box(x + dx, y, z + 0.18, 0.34, half * 2, 0.62, c, bottom=True)
+    for s in (-1, 1):
+        m.box(x, y + s * half, z - 0.02, 2.9, 0.3, 0.36, c, bottom=True)
+        for dx in (-1.1, 1.1):
+            m.tube((x + dx, y + s * half - 0.1, z + 0.02), (x + dx, y + s * half + 0.1, z + 0.02), 0.15, "steel", seg=10)
+    m.rail([(x + 1.0, y - half, z + 0.8), (x + 1.0, y + half, z + 0.8)], 0.8, "steell")
+    text(m, tag, "y", x + 0.92, 1, y, z + 0.28, 0.36, "black")
+    m.part("trolley_" + name, (x, y, z))
+    m.cbox(x, y, z + 0.8, 1.8, 1.4, 0.45, "grey", 0.05).tube((x - 0.6, y, z + 1.35), (x + 0.6, y, z + 1.35), 0.24, "steel", seg=12)
+    m.part("rope_" + name, (x, y, z + 0.8))
+    for s in (-0.1, 0.1):
+        m.tube((x + s, y, z + 0.8), (x + s, y, z - 0.2), 0.02, "black", seg=4, caps=False)
+    m.part("hook_" + name, (x, y, z))
+    if load == "ladle":
+        m.cbox(x, y, z - 0.2, 0.4, 0.3, 0.5, c, 0.04)
+        ladle(m, x, y, z - 1.85)
+    else:
+        m.cbox(x, y, z, 0.4, 0.3, 0.5, c, 0.04).box(x, y, z - 0.3, 2.4, 0.16, 0.2, c, bottom=True).tube((x, y, z), (x, y, z - 0.2), 0.06, "steel", seg=6)
+        for s in (-1, 1):
+            m.tube((x + s * 1.1, y, z - 0.3), (x + s * 0.7, y, z - 1.3), 0.02, "black", seg=4)
+    return m.part("inside")
+
+
+def magazine(m, name, x, y, s, l, at=3.3, keys=None, feed=0):
+    """Closed store for wheels and tracks beside a vehicle at (x, y), on the side s. A carriage (part slide_<name>) runs
+    out of it through a curtain up to the vehicle and back. at: how far the carriage goes back."""
+    d = 2.2
+    yy = y + s * (at + 1.3)
+    cell(m, x, yy, 90, d, l, 2.5, "maching", "", ow=l - 1.2, oh=2.1, z0=0.08, ends=(1, 0) if s > 0 else (0, 1), work=False)
+    for k in (-0.32, 0.32):
+        m.box(x + k * l, y + s * (at + 1.9) / 2 + s * 0.95, 0.15, 0.16, at + 0.6, 0.05, "steel")
+    if keys:
+        infeed(m, x + l / 2 + 3.13, yy, 180, keys)
+    keep = m.cur
+    m.part("slide_" + name, (x, y, 0.15))
+    ll = l - 1.5
+    m.box(x, y + s * 2.35, 0.2, ll, 0.7, 0.12, "framed", bottom=True).box(x, y + s * 2.4, 0.95, ll, 0.12, 0.16, "warn", bottom=True)
+    for k in (-0.46, -0.15, 0.15, 0.46):
+        m.box(x + k * ll, y + s * 2.45, 0.3, 0.12, 0.12, 0.7, "warn").box(x + k * ll, y + s * 2.1, 0.5, 0.1, 0.55, 0.08, "steell", bottom=True)
+    m.cur = keep
+    return m
+
+
+def gatepart(m, name, axis, fixed, at, w, h, c="dark", out=1):
+    """A door of the hall that the game lifts when something drives through. Its own part, hinged at the top."""
+    z = 0.15
+    m.note("gate", *((at, fixed) if axis == "x" else (fixed, at)), 0, part="gate_" + name, w=w, h=h, along=axis)
+    m.part("gate_" + name, (*((at, fixed) if axis == "x" else (fixed, at)), z + h))
+    n = max(4, int(h / 0.55))
+    for i in range(n):
+        zz = z + i * h / n
+        if axis == "x":
+            m.box(at, fixed + out * 0.05, zz, w, 0.1, h / n - 0.03, c, bottom=True)
+        else:
+            m.box(fixed + out * 0.05, at, zz, 0.1, w, h / n - 0.03, c, bottom=True)
+    return m.part("inside")

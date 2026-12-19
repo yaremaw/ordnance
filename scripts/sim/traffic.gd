@@ -3,13 +3,16 @@ extends RefCounted
 ## Keeps vehicles apart. Before a vehicle moves on it reserves the ground it will sweep, up to the next place where it
 ## may stand without being in anybody's way: not in a junction, not before a loading bay, not in a tight bend.
 ## It may reserve ground behind a vehicle that reserved it earlier and will clear it; then it follows and waits its turn.
-## Every reservation only waits for older ones, so vehicles can never wait for each other in a circle.
+## Every reservation only waits for older ones. On a narrow street with many yards they can still stand in a ring, each in
+## the next one's place: then the one that has waited longest squeezes past.
 
 const GAP := 0.06            ## air between the outlines, which already have a margin
 const STEP := Leg.STEP
-const POLITE := 10           ## so many times a vehicle in a bay lets the traffic on the road pass before it insists
+const POLITE := 3            ## so many times a vehicle in a bay lets the traffic on the road pass before it insists
 const PATIENCE := 15.0       ## seconds a vehicle keeps a junction free for the others while the one ahead stands
 
+const OUT := 900             ## ticks after which the road lets a vehicle out of its bay
+const KNOT := 9.0           ## seconds after which a vehicle in a ring of waiting ones squeezes past the others
 const NEED := 20.0           ## seconds after which the others let a vehicle on the road go first
 
 var rigs := {}               ## id -> Rig, everything that stands or drives on the site
@@ -105,8 +108,11 @@ func _survey(r: Rig, leg: Leg, from: int, picky := 0) -> Array:
 	list.reverse()   # the far end first: that is where somebody stands most often
 	for k in list:
 		var t := _touch(r.id, leg, k)
-		for id: int in t:
+		for id: int in t.keys():
 			var o: Rig = rigs[id]
+			if r.squeeze > 0 and o.state == "drive" and o.stuck > 1.0:
+				t.erase(id)
+				continue
 			if t[id] >= o.end:   # that is where the other one will stay
 				r.blocked = [id, o.trip, o.end]
 				return []
@@ -120,7 +126,13 @@ func _survey(r: Rig, leg: Leg, from: int, picky := 0) -> Array:
 
 ## Tries to reserve the way up to the next place to stand. False when somebody stands there.
 func _extend(r: Rig) -> bool:
-	if r.end >= r.leg.count() - 1 or _turn < r.again or _same_block(r):
+	if r.end >= r.leg.count() - 1:
+		return false
+	if r.stuck > KNOT and r.squeeze == 0 and (_turn + r.id) % 5 == 0 and _waits_for(r, r):
+		r.squeeze = 3
+		r.blocked = []
+		r.again = 0
+	if _turn < r.again or _same_block(r):
 		return false
 	var picky := 1 if r.stuck < PATIENCE else 0
 	if picky and _still(r, 1):
@@ -131,9 +143,10 @@ func _extend(r: Rig) -> bool:
 		if r.blocked.is_empty():
 			r.again = _turn + 6
 		return false
-	if _in_need(r, r.leg, _next(r, r.end), way[0]):
+	if r.squeeze == 0 and _in_need(r, r.leg, _next(r, r.end), way[0]):
 		r.again = _turn + 6
 		return false
+	r.squeeze = maxi(r.squeeze - 1, 0)
 	_book(r, way)
 	return true
 
@@ -185,19 +198,21 @@ func _waits_for(a: Rig, b: Rig) -> bool:
 func _in_need(r: Rig, leg: Leg, from: int, to: int) -> bool:
 	r.lets = 0
 	for o: Rig in rigs.values():
-		if o == r or o.state != "drive" or o.stuck < NEED or (r.state == "drive" and r.stuck >= o.stuck) or _waits_for(o, r):
+		if o == r:
+			continue
+		if not o.plea.is_empty():
+			if _pleads(o) and not (r.state == "drive" and r.stuck >= NEED * 1.5) and not (_pleads(r) and r.plea.since <= o.plea.since) and not _waits_for(o, r):
+				for i in range(from, to + 1, 2):
+					var c := leg.cells(i)
+					for n in range(1, c.size(), 2):
+						if o.plea.want.has(c[n]):
+							r.lets = o.id
+							return true
+			continue
+		if o.state != "drive" or o.stuck < NEED or (r.state == "drive" and r.stuck >= o.stuck) or _waits_for(o, r):
 			continue
 		if o.wish.is_empty() or o.wish[0] != o.trip or o.wish[1] != o.end:
-			var want := {}
-			var k := o.end
-			while k < o.leg.count() - 1:
-				k = _next(o, k)
-				var c := o.leg.cells(k)
-				for n in range(1, c.size(), 2):
-					want[c[n]] = true
-				if o.leg.keep[k] == 0:
-					break
-			o.wish = [o.trip, o.end, want]
+			o.wish = [o.trip, o.end, _wants(o.leg, o.end)]
 		for i in range(from, to + 1, 2):
 			var c := leg.cells(i)
 			for n in range(1, c.size(), 2):
@@ -207,11 +222,39 @@ func _in_need(r: Rig, leg: Leg, from: int, to: int) -> bool:
 	return false
 
 
+## The ground from a sample up to the next place to stand: {cell: true}.
+func _wants(leg: Leg, from: int) -> Dictionary:
+	var out := {}
+	var k := from
+	while k < leg.count() - 1:
+		k = mini(k + 2, leg.count() - 1)
+		var c := leg.cells(k)
+		for n in range(1, c.size(), 2):
+			out[c[n]] = true
+		if leg.keep[k] == 0:
+			break
+	return out
+
+
+## Has a vehicle been waiting for the road in its bay for too long? Then the others stop before its way out.
+func _pleads(r: Rig) -> bool:
+	return not r.plea.is_empty() and _turn - r.plea.last < 20 and _turn - r.plea.since > OUT
+
+
 ## Puts a vehicle at the start of a line. False when the way out is taken; then it stays where it is.
 ## standing: it only has to find room there, not a free way.
 func start(r: Rig, leg: Leg, standing := false) -> bool:
-	if not standing and (_turn < r.again or (r.leg and _same_block(r))):
+	if not standing:
+		if r.plea.is_empty() or _turn - r.plea.last >= 100:
+			r.plea = {"leg": null, "since": _turn}
+		if r.plea.leg != leg:
+			r.plea.leg = leg
+			r.plea.want = _wants(leg, 0)
+		r.plea.last = _turn
+	if not standing and (_turn < r.again or (r.leg and _same_block(r) and (_turn - r.plea.since < KNOT * 20.0 or (_turn + r.id) % 5 > 0))):
 		return false
+	if not standing and _turn - r.plea.since > KNOT * 20.0 and (_turn + r.id) % 5 == 0 and _waits_for(r, r):
+		r.squeeze = 3
 	r.blocked = []
 	var way := []
 	if not standing:
@@ -224,7 +267,7 @@ func start(r: Rig, leg: Leg, standing := false) -> bool:
 				r.asked += 1
 				r.again = _turn + 10
 			return false
-		if r.asked < 150 and _in_need(r, leg, 0, way[0]):
+		if r.squeeze == 0 and r.asked < 150 and _in_need(r, leg, 0, way[0]):
 			r.asked += 1
 			r.again = _turn + 10
 			return false
@@ -232,6 +275,7 @@ func start(r: Rig, leg: Leg, standing := false) -> bool:
 		r.blocked = [id, rigs[id].trip, rigs[id].end]
 		return false
 	_release(r)
+	r.plea = {}
 	r.leg = leg
 	r.trip += 1
 	r.s = 0.0
@@ -245,6 +289,7 @@ func start(r: Rig, leg: Leg, standing := false) -> bool:
 	r.stuck = 0.0
 	r.asked = 0
 	r.again = 0
+	r.squeeze = 0
 	_hold(r, 0)
 	if not standing:
 		_book(r, way)

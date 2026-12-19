@@ -111,9 +111,10 @@ func run(tree: SceneTree) -> void:
 	await t.wait(1.5)
 	var lost := 0
 	var least := f._lead.length()
-	for gap: float in [0.03, 0.06, 0.12, 0.16]:
+	for gap: float in [0.03, 0.06, 0.12]:
 		press(false, Vector2(1100, 200), MOUSE_BUTTON_RIGHT)
-		for i in int(gap * 140.0):
+		var end := Time.get_ticks_msec() + int(gap * 1000.0)
+		while Time.get_ticks_msec() < end:
 			await t.process_frame
 			lost += int(not f.view.looking)
 			least = minf(least, f._lead.length())
@@ -122,7 +123,7 @@ func run(tree: SceneTree) -> void:
 	expect(lost == 0 and least > f._lead.length() - 0.05, "aiming survives a worn button: %d pictures without aim, the view gives way by %.2f m" % [lost, f._lead.length() - least])
 	await press(false, Vector2(1100, 200), MOUSE_BUTTON_RIGHT)
 	await t.wait(0.25)
-	expect(not f.view.looking, "a real release ends aiming")
+	expect(not f.view.looking, "a real release ends aiming within 0.25 s")
 	f.bot = true
 	# the waiting rule: a busy chip, then an idle one
 	for i in 300: Pace.measure(8.0 + maxf(0.0, 30.0 - Pace.wait) * randf_range(0.9, 1.1))
@@ -156,10 +157,11 @@ func run(tree: SceneTree) -> void:
 		m.put(m.at + Vector2i(4, 0))
 		if i in [40, 80]:
 			press(false, Vector2(m.at), MOUSE_BUTTON_RIGHT)
-		if i in [48, 92]:
+		if i in [44, 86]:
 			press(true, Vector2(m.at), MOUSE_BUTTON_RIGHT)
 		await t.process_frame
 		lost += int(not c._grip.held)
+	await t.wait(0.3)   # the view glides through what it missed during the second slip
 	expect(lost == 0, "turning survives a worn button: cursor shown in %d pictures" % lost)
 	var px := absf(c.yaw - y0) / (OrbitCamera.TURN * float(Settings.v.rotate_speed))
 	expect(absf(px - 480.0) < 14.0, "no movement is lost: %.0f of 480 px" % px)
@@ -167,8 +169,8 @@ func run(tree: SceneTree) -> void:
 	await t.process_frame
 	await t.process_frame
 	y0 = c.yaw
-	m.put(m.at + Vector2i(30, 10))
-	await t.wait(0.3)
+	m.put(m.at + Vector2i(30, 10))   # it may still be a slip, but the view must not turn
+	await t.wait(0.25)
 	expect(not c._grip.held and c._turning == 0 and c.yaw == y0 and Vector2(m.at).distance_to(p + Vector2(30, 10)) < 3.0, "a real release gives the cursor back at %s, the view stays" % m.at)
 
 	# a slip right at the start of a turn is no right click

@@ -10,21 +10,15 @@ func run(tree: SceneTree) -> void:
 	w.land.clock = 0.42
 	var at := Vector3(-40, 0, 100)
 	var x := 0.0
-	for spec in ["", "desert", "arctic"]:
+	for row: Array in [["tank", "spg", "ifv", "apc", "howitzer"], ["tank_b", "spg_m", "ifv_p", "apc_k", "truck"], ["tank_p", "fork_diesel", "telehandler", "fork_heavy", "tugger"]]:
 		var z := 0.0
-		for id in ["tank", "spg", "apc", "howitzer"]:
-			var n := Models.make(id, spec)
+		for id: String in row:
+			var n := Models.make(id)
 			n.position = at + Vector3(x, 0, z)
 			n.rotation.y = 2.5
 			w.add_child(n)
 			z += 8.5
 		x += 9.0
-	for id in ["truck", "locomotive"]:
-		var n := Models.make(id)
-		n.position = at + Vector3(x, 0, 4)
-		n.rotation.y = 2.5
-		w.add_child(n)
-		x += 8.0
 	w.camera.target = at + Vector3(14, 0, 12)
 	w.camera.dist = 44
 	w.camera.yaw = 0.5

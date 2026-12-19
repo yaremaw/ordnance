@@ -9,9 +9,6 @@ func _init() -> void:
 func _build() -> void:
 	if not sim.orders_changed.is_connected(rebuild):
 		sim.orders_changed.connect(rebuild)
-	if sim.directive < 2:
-		add(UiKit.para("Other clients will write to you once the first two directives are done."))
-		return
 	section("In progress", "%d of %d" % [sim.orders.size(), sim.max_orders()])
 	if sim.orders.is_empty():
 		add(UiKit.para("No contracts signed. Pick one below for extra income."))
@@ -42,7 +39,7 @@ func _card(o: Dictionary, active: bool) -> Control:
 	var what := UiKit.label("%d × %s" % [it.need, pr.name], 16)
 	var lines := UiKit.col([what], 2)
 	if it.spec != "":
-		lines.add_child(UiKit.row([UiKit.icon(Defs.SPECS[it.spec].icon, 16, UiKit.ACCENT), UiKit.label("%s finish" % Defs.SPECS[it.spec].name, 14, UiKit.ACCENT)], 6))
+		lines.add_child(UiKit.row([UiKit.icon(Defs.SPECS[it.spec].icon, 16, UiKit.ACCENT), UiKit.label(("With %s" % Defs.SPECS[it.spec].name.to_lower() if Defs.SPECS[it.spec].has("of") else "%s finish" % Defs.SPECS[it.spec].name), 14, UiKit.ACCENT)], 6))
 	if it.has("stat"):
 		var req := UiKit.label("", 14)
 		var ic := UiKit.icon("check", 16)
@@ -56,7 +53,7 @@ func _card(o: Dictionary, active: bool) -> Control:
 			ic.modulate = col
 			req.add_theme_color_override("font_color", col))
 	lines.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	c.add_child(UiKit.row([UiKit.image(Defs.thumb(it.base), 60), lines], 12))
+	c.add_child(UiKit.row([UiKit.pic(it.base, 60), lines], 12))
 	if active:
 		var bar := UiKit.bar(0, 8)
 		var n := UiKit.label("", 14, UiKit.INK, true, 500)
@@ -67,7 +64,7 @@ func _card(o: Dictionary, active: bool) -> Control:
 	var price := sim.unit_price(it.base) * float(it.pay)
 	c.add_child(UiKit.stat_row("Pays", "%s each, %s bonus" % [Defs.money(price), Defs.money(o.bonus)], UiKit.GOOD))
 	if active:
-		c.add_child(UiKit.stat_row("If late", "-%s and trust" % Defs.money(o.penalty), UiKit.INK2))
+		c.add_child(UiKit.stat_row("If late", "-%s and reputation" % Defs.money(o.penalty), UiKit.INK2))
 	else:
 		c.add_child(UiKit.stat_row("Whole order", Defs.money(price * int(it.need) + float(o.bonus))))
 		var sign_ := action("Sign", func() -> void:

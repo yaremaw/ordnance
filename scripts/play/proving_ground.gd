@@ -1,7 +1,7 @@
 class_name ProvingGround
 extends Node3D
 ## A bare grey map to try out the tank: the obstacle course of the factory and a few plain blocks.
-## The tank is its open chassis with the body of the T-55 over it, which comes off. The gun rests and there are no effects.
+## The tank is its open chassis with the body of the T-72 over it, which comes off. The gun rests and there are no effects.
 ## "full" brings back the gunner and the targets.
 ## It knows nothing of the factory and has no save.
 
@@ -13,7 +13,7 @@ const BLOCK := Color("6a6d72")
 const COURSE := Color("5f6267")
 const CRATE := Color("80735c")
 const TARGET := Color("c8663a")
-const HELP := "W A S D  drive      Space  brake      Mouse button or Q E  turn view      Wheel  zoom\nR  start again      T  back on its tracks      C  camera follows hull\nH  T-55, see-through or open      V  show collision      Esc  menu"
+const HELP := "W A S D  drive      Space  brake      Mouse button or Q E  turn view      Wheel  zoom\nR  start again      T  back on its tracks      C  camera follows hull\nH  T-72, see-through or open      V  show collision      Esc  menu"
 const GUN_HELP := "Mouse  aim      Left button  fire\n"
 
 static var full := false

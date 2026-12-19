@@ -10,7 +10,7 @@ const CAMO := {
 	"desert": [Color("8c6f4a"), Color("a89a78")],
 }
 
-const PLAIN := "#4d5439"   ## the tank is one dull green all over
+const PLAIN := "#3d452b"   ## everything is one dull green all over
 
 static var _scenes := {}
 static var _meshes := {}
@@ -19,7 +19,6 @@ static var _shadows := {}  ## model -> merged mesh used only for its shadow
 static var body: ShaderMaterial
 static var glass: ShaderMaterial
 static var hot: StandardMaterial3D
-static var leaf: ShaderMaterial
 static var strip: ShaderMaterial
 static var vcol: StandardMaterial3D
 
@@ -41,7 +40,6 @@ static func setup() -> void:
 		return
 	body = shader("body", ["surf_c", "surf_n", "noise"])
 	glass = shader("glass", ["noise"])
-	leaf = shader("leaf", ["leaves", "noise"])
 	strip = shader("strip", ["land_c", "land_n", "noise"])
 	hot = StandardMaterial3D.new()
 	hot.albedo_color = Color(1.0, 0.45, 0.12)
@@ -80,22 +78,41 @@ static func _material(name: String, id := "") -> Material:
 			return glass
 		"hot":
 			return hot
-		"leaf":
-			return leaf
 		"paint":
-			return paint(PLAIN if id.begins_with("tank") else "")
+			return paint(PLAIN)
+		"baked":
+			return _baked(id)
 	return body
+
+
+static var _baked_mats := {}
+## Darker than the shader's own 0.66: the plaster office of 2026-12-19 is painted twice as light as the log house.
+const BAKED_SHADE := {"site_office": 0.5}
+
+## A model with textures of its own, made from a Tripo model: assets/textures/baked/<model>_c, _n and _rm.
+static func _baked(id: String) -> ShaderMaterial:
+	if not _baked_mats.has(id):
+		var m := shader("baked", ["noise"])
+		for k: String in ["c", "n", "rm"]:
+			m.set_shader_parameter("baked_" + k, load(TEX + "baked/%s_%s.png" % [id, k]))
+		if BAKED_SHADE.has(id):
+			m.set_shader_parameter("shade", BAKED_SHADE[id])
+		_baked_mats[id] = m
+	return _baked_mats[id]
 
 
 static func scene(id: String) -> PackedScene:
 	if not _scenes.has(id):
 		setup()
-		var ps: PackedScene = load("res://assets/models/%s.glb" % id)
+		var file := "res://assets/models/%s.glb" % id
+		if not ResourceLoader.exists(file) and Defs.BUILDINGS.has(id):
+			file = "res://assets/models/%s.glb" % Company.role_of(id)
+		var ps: PackedScene = load(file)
 		var inst := ps.instantiate()
 		for mi: MeshInstance3D in inst.find_children("*", "MeshInstance3D", true, false):
 			for i in mi.mesh.get_surface_count():
 				var m := mi.mesh.surface_get_material(i)
-				mi.mesh.surface_set_material(i, _material(m.resource_name if m else "body", id))
+				mi.mesh.surface_set_material(i, _material(m.resource_name if m else "body", file.get_file().get_basename()))
 		inst.free()
 		_scenes[id] = ps
 	return _scenes[id]
@@ -104,6 +121,9 @@ static func scene(id: String) -> PackedScene:
 ## New instance. spec picks the paint: a specification id or a html colour.
 static func make(id: String, spec := "") -> Node3D:
 	var n: Node3D = scene(id).instantiate()
+	var own := n.find_child("shadow", true, false)   # a model's own shadow caster: only for simple_shadow()
+	if own:
+		own.visible = false
 	if spec != "":
 		var pm := paint(spec)
 		for mi: MeshInstance3D in n.find_children("*", "MeshInstance3D", true, false):
@@ -122,13 +142,75 @@ static func mesh(id: String) -> Mesh:
 	return _meshes[id]
 
 
+static var _coarse := {}
+
+const COARSE := 190.0    ## metres from where buildings go without bolts, rails and thin pipes
+
+## Gives the larger parts of a building a second mesh for far cameras, without what is smaller than a point of the screen there.
+static func coarse(n: Node3D) -> void:
+	for mi: MeshInstance3D in n.find_children("*", "MeshInstance3D", true, false):
+		if mi.mesh == null or mi.mesh.get_surface_count() == 0 or mi.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY or not String(mi.name) in ["body", "shell", "inside"]:
+			continue
+		if not _coarse.has(mi.mesh):
+			_coarse[mi.mesh] = _without_trifles(mi.mesh)
+		if _coarse[mi.mesh] == null:
+			continue
+		var far := MeshInstance3D.new()
+		far.mesh = _coarse[mi.mesh]
+		far.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		far.custom_aabb = mi.mesh.get_aabb()   # so both change places at the same moment
+		far.visibility_range_begin = COARSE
+		mi.visibility_range_end = COARSE
+		mi.add_child(far)
+
+
+static func _without_trifles(src: ArrayMesh) -> ArrayMesh:
+	var out := ArrayMesh.new()
+	var had := 0
+	var has_ := 0
+	for i in src.get_surface_count():
+		var a := src.surface_get_arrays(i)
+		var v: PackedVector3Array = a[Mesh.ARRAY_VERTEX]
+		var ix: PackedInt32Array = a[Mesh.ARRAY_INDEX]
+		var keep_ := PackedInt32Array()
+		for t in range(0, ix.size(), 3):
+			var p := v[ix[t]]
+			var q := v[ix[t + 1]]
+			var r := v[ix[t + 2]]
+			var most := maxf(p.distance_squared_to(q), maxf(q.distance_squared_to(r), r.distance_squared_to(p)))
+			if most > 0.25 and (q - p).cross(r - p).length_squared() > 0.0081 * most:   # 50 cm long and 9 cm wide
+				keep_.append(ix[t])
+				keep_.append(ix[t + 1])
+				keep_.append(ix[t + 2])
+		had += ix.size()
+		has_ += keep_.size()
+		if keep_.is_empty():
+			continue
+		a[Mesh.ARRAY_INDEX] = keep_
+		var st := SurfaceTool.new()
+		st.create_from_arrays(a)
+		st.index()
+		st.set_material(src.surface_get_material(i))
+		st.commit(out)
+	return out if has_ < had * 0.85 and out.get_surface_count() > 0 else null
+
+
+## More than the side of a rail or a thin pipe?
+static func _wide(p: Vector3, q: Vector3, r: Vector3) -> bool:
+	var most := maxf(p.distance_squared_to(q), maxf(q.distance_squared_to(r), r.distance_squared_to(p)))
+	return (q - p).cross(r - p).length_squared() > 0.0256 * most   # 16 cm over its longest edge
+
+
 ## Lets a model cast its shadow through one merged mesh without railings, bolts and other small parts.
 ## That takes a fifth of the draw calls in the shadow pass, and nobody can tell from the shadow.
 ## use: which parts take part. Returns the shadow caster.
 static func simple_shadow(n: Node3D, id: String, use := Callable()) -> MeshInstance3D:
 	if not _shadows.has(id):
 		var out := PackedVector3Array()
+		var own := n.find_child("shadow", true, false) as MeshInstance3D   # a model may bring its shadow along, all of it counts
 		for mi: MeshInstance3D in n.find_children("*", "MeshInstance3D", true, false):
+			if own and mi != own:
+				continue
 			if mi.mesh == null or mi.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY or (use.is_valid() and not use.call(String(mi.name))):
 				continue
 			var xf := mi.transform
@@ -137,8 +219,6 @@ static func simple_shadow(n: Node3D, id: String, use := Callable()) -> MeshInsta
 				xf = (up as Node3D).transform * xf
 				up = up.get_parent()
 			for i in mi.mesh.get_surface_count():
-				if mi.mesh.surface_get_material(i) == leaf:
-					continue
 				var a := mi.mesh.surface_get_arrays(i)
 				var v: PackedVector3Array = xf * (a[Mesh.ARRAY_VERTEX] as PackedVector3Array)
 				var ix: PackedInt32Array = a[Mesh.ARRAY_INDEX]
@@ -146,7 +226,7 @@ static func simple_shadow(n: Node3D, id: String, use := Callable()) -> MeshInsta
 					var p := v[ix[t]]
 					var q := v[ix[t + 1]]
 					var r := v[ix[t + 2]]
-					if maxf(p.distance_squared_to(q), maxf(q.distance_squared_to(r), r.distance_squared_to(p))) > 1.2:
+					if own or maxf(p.distance_squared_to(q), maxf(q.distance_squared_to(r), r.distance_squared_to(p))) > 3.4 and _wide(p, q, r):
 						out.append(p)
 						out.append(q)
 						out.append(r)
@@ -155,7 +235,10 @@ static func simple_shadow(n: Node3D, id: String, use := Callable()) -> MeshInsta
 		arrays[Mesh.ARRAY_VERTEX] = out
 		var m := ArrayMesh.new()
 		if not out.is_empty():
-			m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+			var st := SurfaceTool.new()
+			st.create_from_arrays(arrays)
+			st.index()   # corners that meet are worked out once
+			st.commit(m)
 			m.surface_set_material(0, hot)
 		_shadows[id] = m
 	for mi: MeshInstance3D in n.find_children("*", "MeshInstance3D", true, false):
@@ -268,7 +351,8 @@ static func crowd(xfs: Array, parent: Node) -> MultiMesh:
 	mi.multimesh = mm
 	mi.material_override = _worker
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	mi.custom_aabb = AABB(Vector3(-400, -2, -400), Vector3(800, 30, 800))
+	mi.custom_aabb = AABB(Vector3(-400, -2, -400), Vector3(800, 14, 800))
+	mi.lod_bias = 0.5
 	parent.add_child(mi)
 	return mm
 
@@ -285,6 +369,9 @@ static func aabb(n: Node3D) -> AABB:
 	return box
 
 
+static var keep := false     ## tests without a window want to know what stands where, the renderer does not tell them then
+
+
 static func multi(id: String, xfs: Array, parent: Node, shadows := true) -> MultiMeshInstance3D:
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
@@ -294,6 +381,8 @@ static func multi(id: String, xfs: Array, parent: Node, shadows := true) -> Mult
 		mm.set_instance_transform(i, xfs[i])
 	var mi := MultiMeshInstance3D.new()
 	mi.multimesh = mm
+	if keep:
+		mi.set_meta("xfs", xfs.duplicate())
 	if not shadows:
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	parent.add_child(mi)

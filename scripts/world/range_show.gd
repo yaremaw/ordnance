@@ -13,7 +13,6 @@ var actors: Array[Node3D] = []
 var _last := 0.0
 var _shots := []      ## {t0, t1, a, b, arc, node, power}
 var _cues := []       ## [time, Callable]
-var _path := PackedVector3Array()
 var _drive_end := 0.0
 var _fx: Effects
 var _rover: Rover
@@ -43,10 +42,8 @@ func start(s: Sim, w: Node3D) -> void:
 			_gun("howitzer", dur, 4)
 		"spg":
 			_gun("spg", dur, 5)
-		"apc", "tank":
-			_vehicle(a, dur)
 		_:
-			_ship(dur)
+			_vehicle(a, dur)
 
 
 func _face(n: Node3D, p: Vector3) -> void:
@@ -197,25 +194,8 @@ func _physics_process(_dt: float) -> void:
 	_rover.aim_at = to + Vector3(0, 1.4, 0)
 	var there := _rover.follow(_route, _leg, 8.5)
 	if (there or sim.test.t > _drive_end) and _rover.aim_error() < 1.5:
-		if absf(_rover.speed) < 1.0 or base == "apc":
+		if absf(_rover.speed) < 1.0 or base in ["apc", "ifv"]:
 			_rover.fire()
-
-
-func _ship(dur: float) -> void:
-	var n := Models.make(base, "#8f9ca3")
-	add_child(n)
-	actors.append(n)
-	_path = PackedVector3Array()
-	for i in 14:
-		var z := to.z + 120.0 - i * 18.0
-		_path.append(Vector3(maxf(Geo.coast_x(z) + 45.0, to.x + 28.0), -1, z))
-	_drive_end = dur + 2.0
-	n.position = _path[0]
-	from = _path[7]
-	focus = (from + to) / 2
-	reach = 95.0
-	for i in 5:
-		_cue(dur * 0.3 + i * dur * 0.13, _fire_gun.bind(n.find_child("barrel"), 0.9, 0.7, 5.0))
 
 
 func _shoot(a: Vector3, b: Vector3, time: float, arc: float, power: float, size: Vector3, col := Color(1.0, 0.8, 0.35)) -> void:
@@ -267,8 +247,6 @@ func _process(dt: float) -> void:
 			c.call()
 	for i in range(_shots.size() - 1, -1, -1):
 		_update_shot(i, t)
-	if not _path.is_empty():
-		_update_drive(t, dt)
 
 
 func _update_shot(i: int, t: float) -> void:
@@ -291,26 +269,6 @@ func _update_shot(i: int, t: float) -> void:
 	if s.power > 0.5:
 		Sfx.play("boom", 0.9 * s.power)
 		world.camera.shake(0.6 * s.power, s.b)
-
-
-func _update_drive(t: float, dt: float) -> void:
-	var n := actors[0]
-	var r := along_path(_path, clampf((t - 0.5) / _drive_end, 0, 1))
-	var p: Vector3 = r[0]
-	p.y = -1.0 + sin(t * 1.3) * 0.12
-	n.position = n.position.lerp(p, minf(1.0, dt * 14))
-	n.rotation.y = lerp_angle(n.rotation.y, atan2(-r[1].x, -r[1].z), minf(1, dt * 3))
-	var tur: Node3D = n.find_child("turret")
-	var br: Node3D = n.find_child("barrel")
-	if tur == null or br == null:
-		return
-	var aim := to - n.position
-	tur.rotation.y = lerp_angle(tur.rotation.y, atan2(-aim.x, -aim.z) - n.rotation.y, minf(1, dt * 2.5))
-	# turret and barrel are exported side by side, so swing the barrel around the turret pivot
-	if not br.has_meta("off"):
-		br.set_meta("off", br.position - tur.position)
-	br.position = tur.position + Basis(Vector3.UP, tur.rotation.y) * (br.get_meta("off") as Vector3)
-	br.rotation.y = tur.rotation.y
 
 
 ## Called when the test is over: lets the smoke clear, then goes away.

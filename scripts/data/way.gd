@@ -131,6 +131,9 @@ static func tightest(l: PackedVector2Array) -> float:
 ## Replaces kinks by curves that start up to reach metres before the corner.
 static func rounded(l: PackedVector2Array, reach: float, kink := 0.42) -> PackedVector2Array:
 	var out := l
+	if not is_finite(Geo.length(l)):   # this would never come to an end
+		push_error("A way without an end")
+		return out
 	var i := 1
 	while i < out.size() - 1:
 		var t := absf((out[i] - out[i - 1]).angle_to(out[i + 1] - out[i]))

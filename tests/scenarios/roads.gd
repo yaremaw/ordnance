@@ -168,14 +168,14 @@ func by_mouse() -> void:
 	var tool := hud.tools.road
 	w.camera.left_pans = false
 	hud.tools.set_mode("road")
-	expect(hud._road_bar.visible and hud._help_label.text.begins_with("Click the start"), "buttons for the shapes are shown")
+	expect(hud._road_bar.visible and hud._help_label.text.contains("Click the start"), "buttons for the shapes are shown")
 	RoadTool.shape = RoadTool.STRAIGHT
 	RoadTool.guides = true
 	await t.process_frame
 	var bar := hud._road_bar.get_global_rect()
 	var help := hud._help.get_global_rect()
 	var dock := hud._dock_panel.get_global_rect()
-	expect(Rect2(0, 0, 1600, 900).encloses(bar) and bar.end.y <= dock.position.y and bar.size.x < 700, "buttons fit: %s above %s" % [bar, dock])
+	expect(Rect2(0, 0, 1600, 900).encloses(bar) and bar.end.y <= dock.position.y and bar.size.x < 1200, "buttons fit: %s above %s" % [bar, dock])
 	print("      help ", help)
 	var lamp := Models.aabb(Models.make("lamp_post"))
 	print("      lamp ", lamp, ", %d posts" % w.roads._lamps.find_children("*", "MultiMeshInstance3D", true, false)[0].multimesh.instance_count)

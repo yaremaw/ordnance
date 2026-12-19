@@ -3,11 +3,15 @@ extends SceneTree
 ##   godot --headless --path . -s tests/campaign_bot.gd
 ## Exits with code 1 if a rule breaks or the campaign cannot be finished.
 
+const SLACK := 1.25        ## carrying goods through the houses takes its time
+
 var s: Sim
 var ok := true
 var tool: TestBuilder
 var log_toasts := false
 var last_event_day := 0.0
+var blocks := {}
+var spent := {}               ## what the vehicles of every connection do, in tenths of a second
 
 
 func _init() -> void:
@@ -103,6 +107,22 @@ func step(secs: float) -> void:
 					print("      %-14s %-12s sp %.2f %s in %s" % [b.def_id, b.status, b.speed, b.stock, b.inbound])
 			for v: Rig in s.transport.traffic.rigs.values():
 				print("      %s %s side %d %.0f/%.0f %s idle %.0f" % [v.type, v.state, v.side, v.s, v.leg.length if v.leg else 0, v.load, v.idle])
+		if OS.has_environment("SPENT"):
+			for v: Rig in s.transport.traffic.rigs.values():
+				if v.route:
+					var r: Dictionary = s.transport.routes[v.route]
+					var st := s.transport.stage(r, v.side, v.bay)
+					var k := "%s>%s %s" % [s.buildings[r.a].def_id, s.buildings[r.b].def_id, v.type]
+					var what: String = v.state + ("%d" % v.side)
+					if v.state == "wait":
+						what += "+" if st.go else ("~" if not st.list.is_empty() else "")
+					if v.state == "load" and v.t <= 0.0:
+						what += " no bay" if s.transport._free_bay(r, 1 - v.side) < 0 else " road"
+					if what.ends_with(" road"):
+						var o: Rig = s.transport.traffic.rigs.get(v.blocked[0]) if not v.blocked.is_empty() else null
+						var who := "polite" if o == null else "%s%d of %s" % [o.state, o.side, "%s>%s" % [s.buildings[s.transport.routes[o.route].a].def_id, s.buildings[s.transport.routes[o.route].b].def_id] if o.route else o.type]
+						blocks.get_or_add(k, {})[who] = int(blocks[k].get(who, 0)) + 1
+					spent.get_or_add(k, {})[what] = int(spent[k].get(what, 0)) + 1
 		if i % 20 == 0:
 			staff()
 			take_orders()
@@ -121,11 +141,12 @@ func take_orders() -> void:
 
 
 func until(cond: Callable, days: float, what: String) -> bool:
-	var end := s.day + days
+	var end := s.day + days * SLACK
 	while not cond.call():
 		step(1.0)
 		if s.day > end:
 			fail("timeout waiting for " + what)
+			rigs_now()
 			return false
 	return true
 
@@ -145,7 +166,7 @@ func claim() -> void:
 
 
 func run() -> void:
-	var pp := s.first_of("power_plant")
+	var pp := s._place("power_plant", Vector2(-176, -62), -0.2)
 	# 1 -------------------------------------------------------------
 	street("main")
 	var y1 := site("y1")
@@ -267,23 +288,12 @@ func run() -> void:
 	put("housing", -206, 150, 0.1)
 	var pp4 := put("power_plant", -20, -64, 0.2)
 	wire(pp3, pp4)
-	var sy := put("shipyard", 220, 2)
-	wire(pp4, sy)
-	link(wh, sy, 3)
-	link(fo2, sy)
-	link(ew, sy)
-	claim()
-	# 9 -------------------------------------------------------------
-	s.set_recipe(sy, "corvette")
-	sy.priority = 2
 	until(func() -> bool: return s.check_permit() == "", 60, "permit 3")
 	s.upgrade_permit()
 	until(func() -> bool: return s.check_permit() == "", 60, "permit 4")
 	s.upgrade_permit()
-	zone([Vector2(48, -146), Vector2(92, -152), Vector2(160, -156), Vector2(262, -150), Vector2(268, -72), Vector2(178, -62), Vector2(156, -52), Vector2(98, -52), Vector2(54, -96)])
-	put("sea_target", 245, -100)
-	if not s.start_test("patrol_boat"):
-		fail("boat test " + s.plan_test("patrol_boat").error)
+	claim()
+	# 9 -------------------------------------------------------------
 	claim()
 	# money for bigger machines: every kind of vehicle at work
 	machine(y2, cp, "tugger", 1)
@@ -293,6 +303,13 @@ func run() -> void:
 	step(48)
 	contracts()
 	routes()
+	for k: String in spent:
+		print("  ", k, " ", spent[k])
+		print("        blocked by ", blocks.get(k, {}))
+	for b: Building in s.buildings.values():   # every bay has its way into the house
+		var p := BayWays.live(s, b)
+		if not p.ways.is_empty():
+			print("  %s: %d ways, without an end: %s" % [b.def_id, p.ways.size(), p.lost])
 	print("made ", s.made, "\ndelivered ", s.delivered, "\nledger ", s.ledger_prev)
 
 
@@ -325,3 +342,13 @@ func save_load_check() -> void:
 		f.store_var(d)
 		f.close()
 	print("save/load ok, buildings %d, connections %d, vehicles %d, sections %d, taken home %d" % [t.buildings.size(), t.transport.routes.size(), t.transport.traffic.rigs.size(), t.sections.list.size(), s.transport.traffic.jams])
+
+
+## What every vehicle that is not on the move waits for.
+func rigs_now() -> void:
+	for v: Rig in s.transport.traffic.rigs.values():
+		if v.route == 0:
+			continue
+		var r: Dictionary = s.transport.routes[v.route]
+		var o: Rig = s.transport.traffic.rigs.get(v.blocked[0]) if not v.blocked.is_empty() else null
+		print("     rig %d %s>%s %s side %d bay %d goal %d t %.0f stuck %.0f asked %d lets %d s %.0f/%.0f load %s at %s blocked by %s" % [v.id, s.buildings[r.a].def_id, s.buildings[r.b].def_id, v.state, v.side, v.bay, v.goal, v.t, v.stuck, v.asked, v.lets, v.s, v.leg.length if v.leg else 0.0, v.load, v.pose().snapped(Vector3.ONE), "nobody" if o == null else "%d %s side %d" % [o.id, o.state, o.side]])

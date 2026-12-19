@@ -12,9 +12,8 @@ const KINDS := {
 	"arms": {"name": "Small Arms", "color": Color(0.52, 0.62, 0.36), "of": ["small_arms"]},
 	"artillery": {"name": "Artillery", "color": Color(0.62, 0.50, 0.70), "of": ["artillery_plant"]},
 	"armour": {"name": "Armour", "color": Color(0.36, 0.56, 0.64), "of": ["vehicle_assembly", "engine_works"]},
-	"naval": {"name": "Naval", "color": Color(0.30, 0.46, 0.74), "of": ["shipyard"]},
-	"logistics": {"name": "Logistics", "color": Color(0.84, 0.76, 0.36), "of": ["warehouse", "truck_depot", "rail_station"]},
-	"services": {"name": "Services", "color": Color(0.60, 0.62, 0.62), "of": ["power_plant", "hq", "housing", "canteen", "design_bureau"]},
+	"logistics": {"name": "Logistics", "color": Color(0.84, 0.76, 0.36), "of": ["warehouse", "truck_depot", "rail_station", "rail_warehouse", "rail_crane", "loco_shed"]},
+	"services": {"name": "Services", "color": Color(0.60, 0.62, 0.62), "of": ["power_plant", "hq", "housing", "canteen", "design_bureau", "boiler_house", "substation", "repair_shop", "motor_pool", "open_store", "water_tower", "parking"]},
 }
 
 ## What a section is called after the building that opens it.
@@ -29,6 +28,7 @@ func _init(s: RefCounted) -> void:
 
 
 static func kind_of(def_id: String) -> String:
+	def_id = Company.role_of(str(Defs.BUILDINGS[def_id].get("module_of", def_id)) if Defs.BUILDINGS.has(def_id) else def_id)
 	for k: String in KINDS:
 		if def_id in KINDS[k].of:
 			return k
@@ -66,13 +66,13 @@ func enter(b: Building) -> void:
 		if o == b or not list.has(o.section):
 			continue
 		# a yard of raw materials belongs to the facility it stands beside
-		if (list[o.section].kind == kind or (b.def_id == "raw_yard" and not list[o.section].kind in ["services", "logistics"])) and gap(b, o) < low:
+		if (list[o.section].kind == kind or (b.role == "raw_yard" and not list[o.section].kind in ["services", "logistics"])) and gap(b, o) < low:
 			low = gap(b, o)
 			best = o.section
 	b.section = best if best else _open(kind, b.def_id)
-	if best == 0 and not kind in ["services", "logistics"] and b.def_id != "raw_yard":
+	if best == 0 and not kind in ["services", "logistics"] and b.role != "raw_yard":
 		for o: Building in (_ref.get_ref() as Sim).buildings.values():
-			if o != b and o.def_id == "raw_yard" and list.has(o.section) and gap(b, o) < NEAR and members(o.section).all(func(x: Building) -> bool: return x.def_id == "raw_yard"):
+			if o != b and o.role == "raw_yard" and list.has(o.section) and gap(b, o) < NEAR and members(o.section).all(func(x: Building) -> bool: return x.role == "raw_yard"):
 				var was := o.section
 				o.section = b.section
 				_sweep(was)
@@ -81,7 +81,7 @@ func enter(b: Building) -> void:
 
 func _open(kind: String, def_id := "") -> int:
 	var id: int = (_ref.get_ref() as Sim)._new_id()
-	var plain: String = TITLES.get(def_id, KINDS[kind].name)
+	var plain: String = TITLES.get(Company.role_of(def_id) if def_id != "" else "", KINDS[kind].name)
 	var title := plain
 	var n := 1
 	while list.values().any(func(s: Dictionary) -> bool: return s.name == title):

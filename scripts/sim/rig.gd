@@ -34,9 +34,11 @@ var gates := {}             ## own sample -> {rig id: [trip, sample it has to le
 var stuck := 0.0            ## seconds without moving although it wants to
 var blocked := []           ## [rig id, its trip, its end]: nothing changes until that one moves on
 var after := []             ## [rig id, its trip, sample it has to leave behind]: lets that one go first
+var squeeze := 0            ## so many more times it pays no attention to others that stand
 var lets := 0               ## rig that it lets go first because that one has waited longer
 var wish := []              ## [trip, end, line, squares of the ground it waits for]
 var again := 0              ## turn in which it tries the next time
+var plea := {}              ## a vehicle that cannot leave its bay: the line it wants, since when and when it last tried
 var asked := 0              ## how often it has tried to leave its bay
 
 

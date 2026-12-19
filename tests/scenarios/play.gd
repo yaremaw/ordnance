@@ -37,7 +37,7 @@ func run(tree: SceneTree) -> void:
 	expect(s.transport.routes.size() == 2, "%d connections" % s.transport.routes.size())
 	await key(KEY_ESCAPE)
 	await key(KEY_3)
-	var pp := s.first_of("power_plant")
+	var pp := s._place("power_plant", Vector2(-176, -62), -0.2)
 	print("power plant at ", pp.pos, " foreign mouse moves ", moved)
 	var from := pp
 	for b: Building in [yard, shop, arms]:
@@ -80,7 +80,7 @@ func run(tree: SceneTree) -> void:
 	await t.wait(0.5)
 	await button("Rifleman", hud.panel)
 	await t.wait(0.3)
-	await button("Supply Truck", hud.panel)
+	await button("Ural-4320 Truck", hud.panel)
 	await button("Go to the field", hud.panel)
 	await t.wait(1.5)
 	var f: FieldMode = w.field
@@ -168,6 +168,8 @@ func run(tree: SceneTree) -> void:
 	expect(w.field == null and hud.is_visible_in_tree(), "back at the factory")
 	# ------------------------------------------------------------ save and load
 	var n := s.buildings.size()
-	expect(Game.save_game() and Game.load_game() and Game.sim.buildings.size() == n, "saved and loaded")
+	var saved: bool = Game.save_game()
+	var loaded: bool = Game.load_game()
+	expect(saved and loaded and Game.sim.buildings.size() == n, "saved %s and loaded %s, %d of %d buildings" % [saved, loaded, Game.sim.buildings.size(), n])
 	await t.shot("y_end")
 	print("buildings ", n)

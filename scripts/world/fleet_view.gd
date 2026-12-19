@@ -4,13 +4,12 @@ extends Node3D
 ## Every part of every type is one MultiMesh for the whole map, so fifty vehicles cost no more draw calls than five.
 ## YardView uses the same parts for cranes and waiting pallets.
 
-const MODEL := {"electric": "fork_electric", "diesel": "fork_diesel", "telehandler": "telehandler", "heavy": "fork_heavy",
+const MODEL := {"house": "fork_house", "electric": "fork_electric", "diesel": "fork_diesel", "telehandler": "telehandler", "heavy": "fork_heavy",
 	"tugger": "tugger", "truck": "yard_truck", "lorry": "lorry"}
 ## Steered wheels: half the track, radius. Radius of the wheels that only roll.
-const WHEELS := {"electric": [0.42, 0.21, 0.27], "diesel": [0.6, 0.34, 0.42], "telehandler": [0.94, 0.56, 0.56], "heavy": [0.94, 0.55, 0.62],
+const WHEELS := {"house": [0.28, 0.17, 0.22], "electric": [0.42, 0.21, 0.27], "diesel": [0.6, 0.34, 0.42], "telehandler": [0.94, 0.56, 0.56], "heavy": [0.94, 0.55, 0.62],
 	"tugger": [0.44, 0.24, 0.27], "truck": [0.98, 0.5, 0.5], "lorry": [0.98, 0.52, 0.52]}
 ## From the fixed axle forwards to the middle of the pallet on the forks.
-const REACH := {"electric": 1.1, "diesel": 1.42, "telehandler": 2.95, "heavy": 1.8}
 const LORRY_MID := 2.1       ## its model has the origin in the middle
 const BED := 1.08            ## height of the truck's bed
 const TRAILER := 0.46
@@ -41,6 +40,9 @@ var _on := {}                ## connection -> its vehicles, for this picture
 var _goods := {}             ## goods -> [is it a gun, its model]
 var cull := true             ## leave out what is beside the picture
 var _skip := 0
+enum {EVERYTHING, HALLS, BAYS}
+var _turn := HALLS
+var _marks := {}
 var warm := false            ## draws one of everything, behind the cover while the game starts
 static var _shader: Shader
 
@@ -99,7 +101,7 @@ func _parts(id: String) -> Dictionary:
 		if plain:
 			node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(node)
-		out[String(mi.name)] = {"mm": mm, "node": node, "n": 0, "at": mi.transform, "plain": plain, "shown": 0, "shade": true}
+		out[String(mi.name)] = {"mm": mm, "node": node, "n": 0, "at": mi.transform, "plain": plain, "shown": 0, "shade": true, "said": [], "rolls": []}
 	n.free()
 	_kit[id] = out
 	return out
@@ -118,10 +120,25 @@ static func _room(mm: MultiMesh, count: int) -> void:
 func put(id: String, part: String, xf: Transform3D, roll := 0.0) -> void:
 	var p: Dictionary = _parts(id)[part]
 	var mm: MultiMesh = p.mm
-	if p.n < mm.instance_count:
-		mm.set_instance_transform(p.n, xf)
-		mm.set_instance_custom_data(p.n, Color(roll, 0, 0, 0))
-	p.n += 1
+	if Models.keep:
+		p.get_or_add("xfs", {})[p.n] = xf
+	var i: int = p.n
+	if i < mm.instance_count:   # most things stand still: what the renderer knows already is not said again
+		var at: Array = p.said
+		var rolls: Array = p.rolls
+		if i >= at.size():
+			at.append(xf)
+			rolls.append(roll)
+			mm.set_instance_transform(i, xf)
+			mm.set_instance_custom_data(i, Color(roll, 0, 0, 0))
+		else:
+			if at[i] != xf:
+				at[i] = xf
+				mm.set_instance_transform(i, xf)
+			if rolls[i] != roll:
+				rolls[i] = roll
+				mm.set_instance_custom_data(i, Color(roll, 0, 0, 0))
+	p.n = i + 1
 
 
 ## Height of the load on a pallet, with the pallet.
@@ -132,14 +149,10 @@ func height(key: String) -> float:
 	return _high[base]
 
 
-static func is_gun(key: String) -> bool:
-	return Fleet.LOADS.get(Defs.base_of(key), {}).get("gun", false)
-
-
 ## A pallet of goods, or a gun. xf: middle of its underside, -z is the front of the vehicle that carries it.
 func goods(key: String, xf: Transform3D) -> void:
 	if not _goods.has(key):
-		_goods[key] = [is_gun(key), "item_" + Defs.base_of(key)]
+		_goods[key] = [Fleet.is_gun(key), "item_" + Defs.base_of(key)]
 	var g: Array = _goods[key]
 	if g[0]:
 		_gun(key, xf)
@@ -167,15 +180,15 @@ func _gun(key: String, xf: Transform3D) -> void:
 func stack(type: String, keys: Array, xf: Transform3D, h: float) -> void:
 	var up := {}
 	for i in keys.size():
-		var x := (0.58 if i % 2 else -0.58) if type == "heavy" else 0.0
+		var x := (0.58 if i < 2 else -0.58) if type == "heavy" and keys.size() > 2 else 0.0
 		var y: float = up.get(x, 0.0)
-		goods(keys[i], xf.translated_local(Vector3(x, h + y, -float(REACH[type]))))
+		goods(keys[i], xf.translated_local(Vector3(x, h + y, -float(HallFloor.REACH[type]))))
 		up[x] = y + height(keys[i])
 
 
 ## Place of a pallet on the bed of a truck, seen from its fixed axle.
 static func bed(i: int, key := "") -> Vector3:
-	if is_gun(key):
+	if Fleet.is_gun(key):
 		return Vector3(0, BED, -GUN)
 	return Vector3(0.6 if i % 2 else -0.6, BED, -float(ROWS[i / 2]))
 
@@ -193,6 +206,17 @@ func place(v: Rig, i: int) -> int:
 
 static func frame(p: Vector3, y := 0.06) -> Transform3D:
 	return Transform3D(Basis(Vector3.UP, -p.z - PI / 2), Vector3(p.x, y, p.y))
+
+
+## The same on the ground that is there: up on a road, down in a yard, on the slope between them.
+func stand(p: Vector3, y := 0.06) -> Transform3D:
+	var at := Vector2(p.x, p.y)
+	var back := world.roads.lift(at)
+	var front := world.roads.lift(at + Vector2.from_angle(p.z) * 2.6)
+	var out := frame(p, y + back)
+	if absf(front - back) > 0.004:
+		out.basis = out.basis * Basis(Vector3.RIGHT, atan((front - back) / 2.6))
+	return out
 
 
 static func keys_of(load: Array) -> Array:
@@ -217,6 +241,42 @@ func due() -> bool:
 		return false
 	_skip = 0
 	return true
+
+
+## What is worked out in this picture: EVERYTHING, or from a little farther away in turns the halls and the bays.
+## What goes on there moves less than a point of the screen in two pictures. Vehicles on the road move in every one.
+func turn() -> int:
+	if warm or world.field or world.camera.dist < 60.0 or world.camera.dist > DISTANT or _marks.size() < 3:
+		return EVERYTHING
+	_turn = BAYS if _turn == HALLS else HALLS
+	return _turn
+
+
+## Remembers how many of every part there are after a step (0 vehicles, 1 halls, 2 bays). Is it as many as last time?
+## Then everything that comes after them still has its place and may stay as it is.
+func mark(step: int) -> bool:
+	var now := [_gun_n.duplicate()]
+	for id: String in _kit:
+		for part: String in _kit[id]:
+			now.append(_kit[id][part].n)
+	var same: bool = _marks.get(step) == now
+	_marks[step] = now
+	return same
+
+
+## Goes on after a step that stays as it was.
+func jump(step: int) -> void:
+	var to: Array = _marks[step]
+	_gun_n = to[0].duplicate()
+	var i := 1
+	for id: String in _kit:
+		for part: String in _kit[id]:
+			_kit[id][part].n = to[i]
+			i += 1
+
+
+func forget_marks() -> void:
+	_marks = {}
 
 
 ## The vehicles of a connection, the same for the whole picture.
@@ -255,6 +315,8 @@ func finish() -> void:
 			if p.n > mm.instance_count:   # more room, the rest is drawn from the next picture on
 				mm.visible_instance_count = 0
 				_room(mm, p.n + 8)
+				p.said = []
+				p.rolls = []
 				n = 0
 				_skip = 9
 			if n != p.shown:   # nothing is said twice, every word to the renderer costs time
@@ -277,7 +339,7 @@ func along(v: Rig) -> float:
 func update() -> void:
 	if warm:
 		var at := Transform3D(Basis.IDENTITY, world.camera.target + Vector3(0, 1, 0))
-		for id: String in MODEL.values() + ["trailer", "yard_crane", "bay_rope"]:
+		for id: String in MODEL.values() + ["trailer", "yard_crane", "bay_rope", "gun_cart"]:
 			for part: String in _parts(id):
 				put(id, part, at)
 		for key: String in Fleet.LOADS:
@@ -302,18 +364,18 @@ func update() -> void:
 		if v.type == "armour":
 			_armour(v, o, p, here)
 		elif here:
-			_draw_rig(v, o, s, i, frame(p))
+			_draw_rig(v, o, s, i, stand(p))
 
 
 ## Tanks and guns on tracks are whole models with their own paint.
 func _armour(v: Rig, o: Dictionary, p: Vector3, here: bool) -> void:
 	if o.node == null:
-		o.node = Models.make(Defs.base_of(v.key), Defs.spec_of(v.key))
+		o.node = Models.make(Defs.model_of(v.key), Defs.paint_of(v.key))
 		o.meshes = Models.rolling(o.node)
 		add_child(o.node)
 	o.node.visible = here
 	if here:
-		o.node.transform = frame(p, 0.08)
+		o.node.transform = stand(p, 0.08)
 		for mi: MeshInstance3D in o.meshes:
 			mi.set_instance_shader_parameter("roll", o.odo)
 
@@ -330,7 +392,7 @@ func _draw_rig(v: Rig, o: Dictionary, s: float, i: int, xf: Transform3D) -> void
 		var roll := fposmod(o.odo / w[1] * 0.2, TAU * 0.2)
 		for side: float in [-1.0, 1.0]:
 			put(id, "steer", xf * Transform3D(Basis(Vector3.UP, -turn), Vector3(w[0] * side, w[1], -float(spec.axle))), roll)
-	if REACH.has(v.type):
+	if HallFloor.REACH.has(v.type):
 		_draw_forks(v, id, s, xf)
 	elif v.type == "truck":
 		if v.state == "drive":
@@ -338,7 +400,7 @@ func _draw_rig(v: Rig, o: Dictionary, s: float, i: int, xf: Transform3D) -> void
 				goods(v.load[k][0], xf.translated_local(bed(k, v.load[k][0])))
 	elif v.type == "tugger":
 		for k in v.leg.trail.size():
-			var t := frame(v.leg.trailer(k, s))
+			var t := stand(v.leg.trailer(k, s))
 			put("trailer", "body", t, fposmod(o.odo, TAU * 0.2))
 			if v.state == "drive":
 				for d in [k * 2, k * 2 + 1]:
@@ -359,14 +421,14 @@ func lift(v: Rig, s: float) -> float:
 	var loaded := not v.load.is_empty()
 	match v.state:
 		"load":
-			return TABLE + 0.16 * smoothstep(0.62, 0.95, progress(v))
+			return TABLE - 0.07 * (1.0 - smoothstep(0.1, 0.6, progress(v))) + 0.16 * smoothstep(0.62, 0.95, progress(v))
 		"unload":
-			return TABLE + 0.16 * (1.0 - smoothstep(0.05, 0.4, progress(v)))
+			return TABLE + 0.16 * (1.0 - smoothstep(0.05, 0.4, progress(v))) - 0.07 * smoothstep(0.42, 0.62, progress(v))
 		"drive":
 			var reach: float = spec.clear - spec.dock
 			var near := minf(s, v.leg.length - s)
-			return lerpf(TABLE + (0.16 if loaded else 0.0), 0.22 if loaded else 0.12, smoothstep(reach + 0.2, reach + 4.2, near))
-	return TABLE
+			return lerpf(TABLE + (0.16 if loaded else -0.07), 0.22 if loaded else 0.12, smoothstep(reach + 0.2, reach + 4.2, near))
+	return TABLE - 0.07   # between the rollers, pallets roll over the forks
 
 
 ## Has the vehicle the pallets on its forks, or does the table still hold them?

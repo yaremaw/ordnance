@@ -1,7 +1,7 @@
 class_name Tools
 extends Node3D
-## Mouse tools: select, place and turn buildings, connect buildings, set pylons, draw
-## proving grounds, demolish. Roads have their own class, RoadTool. Nothing snaps to a grid.
+## Mouse tools: select, place and turn buildings, connect buildings, set pylons, lay
+## heating pipes, draw proving grounds, demolish. Roads have their own class, RoadTool. Nothing snaps to a grid.
 
 signal tool_changed(mode: String)
 signal hint(text: String, ok: bool)       ## small text at the cursor
@@ -10,14 +10,17 @@ signal zone_picked
 signal link_picked(id: int)               ## the player clicked a loading bay
 
 const HELP := {
-	"build": "Click to place, or hold and drag to turn it.  R turns in steps, Ctrl + wheel turns freely.  Near a road it lines up until you turn it.  Shift places several.",
+	"build": "Click to place, anywhere on your land.  Near a road it lines up, Ctrl keeps it free.  Hold and drag or R to turn.  Shift places several.  It works once a road passes it.",
 	"link": "Click the building that sends goods, then the one that receives them.  A vehicle and any missing road come with it.  Click a connected pair again for one more vehicle.",
 	"cable": "Start at a powered building or a pylon. Click the ground to set pylons, then click a building to connect it.",
+	"pipe": "Click the Boiler House, click the ground for every bend, then click the building to heat.  Right click takes a bend back.",
 	"zone": "Click the corners one by one. Click the first corner again to close the area.",
-	"demolish": "Click a building, loading bay, pylon, power line or road. Half the price comes back.",
+	"demolish": "Click a building, loading bay, pylon, power line, heating pipe, road, track or train. Half the price comes back.",
+	"rail": RailTool.HELP,
 }
 const OK_COL := Color(0.75, 0.86, 1.0, 0.42)
 const BAD_COL := Color(0.9, 0.24, 0.16, 0.45)
+const HELP_COL := Color(0.62, 0.86, 0.5)
 const AMBER := Color(0.95, 0.65, 0.1, 0.3)
 
 var world: World
@@ -29,10 +32,11 @@ var mouse := Vector2.ZERO
 var _from: Building
 var _hover: Building
 var _node := 0                       ## power line: where the next span starts
-var _via := PackedVector2Array()     ## corners of a ground
+var _via := PackedVector2Array()     ## corners of a ground, bends of a pipe
 var _want := {}                      ## building -> has a use for what the first one sends
 var _rest := -1.0                    ## seconds until the connection is worked out
 var road: RoadTool
+var rail: RailTool
 var _turned := false                 ## the player chose the facing
 var _holding := false                ## left button is down while placing
 var _hold_at := Vector2.ZERO         ## middle of the building while the button is held
@@ -43,12 +47,15 @@ var _ghost: Node3D
 var _ghost_mat: StandardMaterial3D
 var _overlay: MeshInstance3D
 var _plan := {}
+var _room := 0.0                     ## radius around the pointer without trees, see _part_trees
+var _room_at := Vector2.ZERO
 
 
 func setup(w: World) -> void:
 	world = w
 	sim = w.sim
 	road = RoadTool.new(self)
+	rail = RailTool.new(self)
 	_ghost_mat = StandardMaterial3D.new()
 	_ghost_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_ghost_mat.roughness = 1.0
@@ -76,6 +83,7 @@ func set_mode(m: String, building := "") -> void:
 	_hover = null
 	_stop()
 	road.forget()
+	rail.forget()
 	if _ghost:
 		_ghost.queue_free()
 		_ghost = null
@@ -101,6 +109,7 @@ func _stop() -> void:
 	_node = 0
 	_via = PackedVector2Array()
 	road.stop()
+	rail.stop()
 	_holding = false
 	_plan = {}
 	_rest = -1.0
@@ -108,7 +117,7 @@ func _stop() -> void:
 
 
 func _busy() -> bool:
-	return _from != null or _node != 0 or not _via.is_empty() or road.busy() or _holding
+	return _from != null or _node != 0 or not _via.is_empty() or road.busy() or rail.busy() or _holding
 
 
 func _unhandled_input(e: InputEvent) -> void:
@@ -140,6 +149,10 @@ func _unhandled_input(e: InputEvent) -> void:
 					_refresh(true)   # drawn by dragging instead of by two clicks
 					road.press()
 					_refresh(true)
+				elif mode == "rail" and rail.busy() and e.position.distance_to(_press_at) > 24.0:
+					_refresh(true)
+					rail.press()
+					_refresh(true)
 			MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN:
 				if e.pressed and e.ctrl_pressed and mode == "build":
 					_turn(deg_to_rad(4.0) * (1 if e.button_index == MOUSE_BUTTON_WHEEL_UP else -1))
@@ -147,9 +160,11 @@ func _unhandled_input(e: InputEvent) -> void:
 		_refresh(true)
 	elif e is InputEventKey and e.pressed:
 		if mode == "road" and not e.echo and e.physical_keycode == KEY_C:
-			road.set_shape((RoadTool.shape + 1) % 3)
+			road.set_shape((RoadTool.shape + 1) % 3 if RoadTool.shape != RoadTool.PAVE else 0)
 		elif mode == "road" and e.physical_keycode == KEY_Z and e.ctrl_pressed:
 			road.undo()
+		elif mode == "rail" and e.physical_keycode == KEY_Z and e.ctrl_pressed:
+			rail.undo()
 		elif e.physical_keycode == KEY_R and mode == "build":
 			_turn(deg_to_rad(15.0 if not e.echo else 5.0) * (-1.0 if e.shift_pressed else 1.0))
 		elif e.keycode in [KEY_ENTER, KEY_KP_ENTER] and mode == "zone" and _via.size() > 2:
@@ -160,7 +175,9 @@ func _unhandled_input(e: InputEvent) -> void:
 func _back() -> void:
 	if mode == "road" and road.busy():
 		road.back()
-	elif mode == "zone" and not _via.is_empty():
+	elif mode == "rail" and rail.busy():
+		rail.back()
+	elif mode in ["zone", "pipe"] and not _via.is_empty():
 		_via.remove_at(_via.size() - 1)
 	elif _busy():
 		_stop()
@@ -183,7 +200,22 @@ func _turn(a: float) -> void:
 		_refresh(true)
 
 
+## Trees stand in the way of what the player is doing: around the pointer they make room.
+func _part_trees(dt: float) -> void:
+	var want := 0.0
+	if mode == "build" and _ghost and _ghost.visible:
+		want = (Defs.BUILDINGS[def_id].size as Vector2).length() * 0.5 + 16.0
+		_room_at = Geo.v2(_ghost.position)
+	elif mode != "":
+		want = 26.0
+		_room_at = _last if _last.is_finite() else _ground()
+	_room = move_toward(_room, want, dt * maxf(60.0, absf(want - _room) * 7.0))
+	world.land.flora.open(_room_at, _room)
+
+
 func _process(dt: float) -> void:
+	if world:
+		_part_trees(dt)
 	if _rest > 0.0 and mode == "link" and _from and _hover:
 		_rest -= dt
 		if _rest <= 0.0:
@@ -203,7 +235,7 @@ func _ground() -> Vector2:
 
 func _refresh(force: bool) -> void:
 	var p := _ground()
-	var over := world.building_under(mouse) if mode in ["link", "cable", "demolish"] else null
+	var over := world.building_under(mouse) if mode in ["link", "cable", "pipe", "demolish"] else null
 	if not force and over == _hover and p.distance_to(_last) < 0.12:
 		return
 	_last = p
@@ -218,6 +250,10 @@ func _refresh(force: bool) -> void:
 			_preview_cable(sk, p)
 		"road":
 			road.preview(sk, p)
+		"rail":
+			rail.preview(sk, p)
+		"pipe":
+			_preview_pipe(sk, p)
 		"zone":
 			_preview_zone(sk, p)
 		"demolish":
@@ -239,12 +275,17 @@ func _preview_build(sk: Sketch, p: Vector2) -> void:
 			_turned = true
 		p = _hold_at
 	elif not _turned:
-		var beside := sim.beside_road(def_id, p)
+		var beside := sim.beside_road(def_id, p) if not Input.is_key_pressed(KEY_CTRL) else []
 		if beside.is_empty():
 			yaw = _facing(p)
 		else:
 			p = beside[0]
 			yaw = beside[1]
+	if Defs.BUILDINGS[def_id].get("rail_stop", false):   # with its back to the nearest track
+		var st := sim.rail.place_stop(def_id, p)
+		if not st.is_empty():
+			p = st[0]
+			yaw = st[1]
 	var s := Sim.snap(def_id, p, yaw)
 	_plan = {"pos": s[0], "yaw": s[1]}
 	var err := sim.check_place(def_id, s[0], s[1])
@@ -257,14 +298,51 @@ func _preview_build(sk: Sketch, p: Vector2) -> void:
 	if b.def.cat != "range":  # arrow at the front, where the gates are
 		var f := b.to_world(Vector2(0, b.half.y + 5.0))
 		sk.line(PackedVector2Array([b.to_world(Vector2(-2.2, b.half.y + 2.4)), f, b.to_world(Vector2(2.2, b.half.y + 2.4))]), 0.5, Color(1, 1, 1, 0.7))
-	if def_id == "chem_plant":
-		sk.line(b.poly(Defs.HAZARD), 0.5, Color(AMBER, 0.7), 0.3, true)
+	if Defs.SERVICES.has(def_id):
+		var n := _preview_service(sk, b)
+		if err == "" and n != "":
+			hint.emit("%s\n%s" % [Defs.money(Defs.BUILDINGS[def_id].cost), n], true)
+			return
+	if b.role == "chem_plant":
+		var hazard: float = b.def.get("hazard", Defs.HAZARD)
+		sk.line(b.poly(hazard), 0.5, Color(AMBER, 0.7), 0.3, true)
 		if err == "":
 			for o: Building in sim.buildings.values():
-				if o.def.cat != "range" and Building.overlap(b.poly(Defs.HAZARD), o.poly()):
+				if o.def.cat != "range" and Building.overlap(b.poly(hazard), o.poly()):
 					hint.emit("Close to the %s. An accident would damage it" % o.def.name, false)
 					return
-	hint.emit(err if err != "" else Defs.money(Defs.BUILDINGS[def_id].cost), err == "")
+	var note := ""
+	if err == "" and not _reach_road(b):
+		note = "\nNo road here yet, it will stand idle"
+	hint.emit(err if err != "" else Defs.money(Defs.BUILDINGS[def_id].cost) + note, err == "")
+
+
+## Would a building have a road here?
+func _reach_road(b: Building) -> bool:
+	if b.def.get("fixed", false) or b.def.cat == "range" or b.role in ["substation", "water_tower"]:
+		return true
+	if b.distance(Geo.closest_on_line(b.pos, RoadNet.highway())) < Defs.ROAD_REACH:
+		return true
+	return sim.roads.values().any(func(r: Dictionary) -> bool: return b.distance(Geo.closest_on_line(b.pos, r.pts)) < Defs.ROAD_REACH)
+
+
+## What a service building would reach here, and who gets its help. Returns a line about it for the price tag.
+func _preview_service(sk: Sketch, b: Building) -> String:
+	var d: Dictionary = Defs.SERVICES[def_id]
+	var r := float(d.get("reach", Defs.PIPE_MOST))
+	var edge := ChainView.reach(b, r)
+	sk.line(edge, 0.7, Color(OK_COL, 0.8), 0.36, true)
+	if not _reach_road(b):
+		return "No road here yet, it will stand idle"
+	if not d.has("reach"):
+		return "Its pipes may be %d m long" % roundi(r)
+	sk.poly(edge, Color(OK_COL, 0.07), 0.28)
+	var n := 0
+	for o: Building in sim.helped_by(b):
+		n += 1
+		sk.poly(o.poly(0.8), Color(HELP_COL, 0.22))
+		sk.line(o.poly(0.8), 0.5, Color(HELP_COL, 0.9), 0.36, true)
+	return "Helps %d %s here" % [n, "building" if n == 1 else "buildings"] if n else "Nobody to help here"
 
 
 ## Until the player turns it, a building faces the nearest road.
@@ -316,7 +394,15 @@ func _preview_link(sk: Sketch, _p: Vector2) -> void:
 			sk.line(b.poly(0.8), 0.35, Color(1, 1, 1, 0.55), 0.36, true)
 	if _hover == null or _hover == _from:
 		_plan = {}
-		hint.emit("Now click the building that receives them", true)
+		hint.emit("Now click the building that receives them" if not RailNet.is_stop(_from) else "Now click a building, or another stop for a train", true)
+		return
+	if RailNet.is_stop(_from) and RailNet.is_stop(_hover):   # a train between two stops
+		var rp := sim.rail.plan_line(_from, _hover)
+		var good: bool = rp.error == ""
+		_mark(sk, _hover, OK_COL if good else BAD_COL)
+		if rp.line.size() > 1:
+			sk.line(Geo.resample(rp.line, 1.5), 1.1, Color(1, 1, 1, 0.75) if good else Color(BAD_COL, 0.8), 0.4)
+		hint.emit("Train: an engine and %d wagons, %s\n%d m of track" % [RailNet.WAGONS, Defs.money(rp.cost), roundi(Geo.length(rp.line))] if good else rp.error, good)
 		return
 	var have := sim.transport.between(_from.id, _hover.id)
 	if not have.is_empty():
@@ -350,7 +436,7 @@ func _preview_link(sk: Sketch, _p: Vector2) -> void:
 		hint.emit(_plan.error if _plan.error != "Not enough money" else "Not enough money, it costs %s" % Defs.money(_plan.cost), false)
 	else:
 		hint.emit("%s, %s%s" % [Fleet.TYPES[_plan.type].name if Fleet.TYPES.has(_plan.type) else "They drive by themselves", Defs.money(_plan.cost),
-			"\nwith %d m of new road" % metres if metres > 0.0 else ""], true)
+			"\nwith %d m of new gravel road" % metres if metres > 0.0 else ""], true)
 		if Fleet.TYPES.has(_plan.type):   # there was no room for the right one
 			for k: String in sim.transport.cargo(_from, _hover):
 				if not Fleet.can_carry(_plan.type, k):
@@ -381,6 +467,13 @@ func _press_link() -> void:
 	elif _hover == _from:
 		_stop()
 	elif _hover:
+		if RailNet.is_stop(_from) and RailNet.is_stop(_hover):
+			if sim.rail.add_line(_from, _hover).is_empty():
+				_fail()
+			else:
+				Sfx.play("connect")
+				_stop()
+			return
 		if _plan.has("more"):
 			if sim.transport.buy(_plan.more):
 				Sfx.play("connect")
@@ -507,6 +600,101 @@ func _press_cable() -> void:
 			Sfx.play("place", 0.6)
 
 
+# ------------------------------------------------------- heating pipes ------
+## From a boiler house over the clicked bends to a building. The rules and the price are in SimWorks.
+func _preview_pipe(sk: Sketch, p: Vector2) -> void:
+	_plan = {"ok": false}
+	for q: Dictionary in sim.pipes.values():
+		sk.line(q.pts, 0.5, Color(1, 1, 1, 0.5), 0.4)
+	if _from == null:
+		for b: Building in sim.buildings.values():
+			if b.role == "boiler_house" and b != _hover:
+				sk.line(b.poly(0.8), 0.4, Color(1, 1, 1, 0.7), 0.36, true)
+		if _hover == null:
+			hint.emit("Click a boiler house" if sim.first_role("boiler_house") else "Build a Boiler Hut first", sim.first_role("boiler_house") != null)
+			return
+		var err := ""
+		if _hover.role != "boiler_house":
+			err = "Heating pipes start at a Boiler House"
+		elif sim.pipes_of(_hover.id).size() >= int(Defs.SERVICES[_hover.def_id].pipes) * _hover.level:
+			err = "This Boiler House has no boiler left"
+		_mark(sk, _hover, OK_COL if err == "" else BAD_COL)
+		_plan.ok = err == ""
+		hint.emit("Start the pipe here, %d of %d laid" % [sim.pipes_of(_hover.id).size(), int(Defs.SERVICES[_hover.def_id].pipes) * _hover.level] if err == "" else err, err == "")
+		return
+	_mark(sk, _from, OK_COL)
+	if _hover == _from:
+		hint.emit("", true)
+		return
+	for b: Building in sim.buildings.values():   # who is still cold
+		if b != _from and b != _hover and b.def.cat in Defs.SERVICES.boiler_house.cats and sim.aid(b, "heat") <= 0.0 and b.distance(_from.pos) < Defs.PIPE_MOST:
+			sk.line(b.poly(0.8), 0.35, Color(1, 1, 1, 0.55), 0.36, true)
+	var pts: PackedVector2Array
+	var err := ""
+	if _hover:
+		pts = sim.pipe_way(_from, _hover, _via)
+		err = sim.check_pipe(_from, _hover, pts)
+	else:
+		pts = PackedVector2Array([_from.edge(_via[0] if _via.size() else p)])
+		pts.append_array(_via)
+		pts.append(p)
+		err = _pipe_error(pts)
+	var ok := err == ""
+	var col := OK_COL if ok else BAD_COL
+	if _hover:
+		_mark(sk, _hover, col)
+	sk.line(pts, 1.3, Color(col, 0.35), 0.36)
+	sk.line(pts, 0.5, Color(col, 0.95), 0.42)
+	for q in _via:
+		sk.disc(q, 0.8, Color(1, 1, 1, 0.85), 0.44)
+	if _hover == null:
+		sk.ring(p, 1.2, 0.35, Color(col, 0.9))
+	_plan.ok = ok
+	var l := Geo.length(pts)
+	hint.emit("%s%d m, %s" % ["Heat the %s\n" % _hover.def.name if _hover else "", roundi(l), Defs.money(sim.pipe_cost(pts))] if ok else err, ok)
+
+
+## The same rules as at the end, for a pipe that has not arrived yet.
+func _pipe_error(pts: PackedVector2Array) -> String:
+	if Geo.length(pts) > Defs.PIPE_MOST:
+		return "Too long, the heat is lost on the way"
+	for i in pts.size() - 1:
+		for x: Building in sim.buildings.values():
+			if x != _from and x.crosses(pts[i], pts[i + 1], 1.0):
+				return "The %s is in the way" % x.def.name
+	for q in Geo.resample(pts, 4.0):
+		if Geo.is_rough(q):
+			return "Cannot be laid here"
+		if Geo.rail_distance(q) < Geo.RAIL_W + 1.0:
+			return "Too close to the railway"
+		if sim.zone_at(q):
+			return "Reserved for the proving ground"
+	return "" if sim.can_pay(sim.pipe_cost(pts)) else "Not enough money"
+
+
+func start_pipe(b: Building) -> void:
+	_from = b
+	_refresh(true)
+
+
+func _press_pipe() -> void:
+	if _hover != null and _hover == _from:
+		_stop()
+	elif not _plan.ok:
+		_fail()
+	elif _from == null:
+		_from = _hover
+		Sfx.play("click")
+	elif _hover == null:
+		_via.append(_last)
+		Sfx.play("place", 0.6)
+	elif sim.build_pipe(_from, _hover, _via):
+		Sfx.play("connect")
+		_via = PackedVector2Array()   # the next one starts at the same boiler house
+		if sim.pipes_of(_from.id).size() >= int(Defs.SERVICES[_from.def_id].pipes) * _from.level:
+			_stop()
+
+
 # ----------------------------------------------------- proving grounds ------
 func _preview_zone(sk: Sketch, p: Vector2) -> void:
 	var closing := _via.size() > 2 and p.distance_to(_via[0]) < 5.0
@@ -543,13 +731,22 @@ func _close_zone() -> void:
 # ------------------------------------------------------------- demolish ------
 func _find_target(p: Vector2) -> Dictionary:
 	if _hover:
-		return {"kind": "building", "id": _hover.id} if _hover.def_id != "hq" else {"kind": "hq"}
+		return {"kind": "building", "id": _hover.id} if _hover.role != "hq" else {"kind": "hq"}
 	var n := _power_node(p)
 	if n:
 		return {"kind": "pylon", "id": n}
 	var link := _link_at(p)
 	if link:
 		return {"kind": "link", "id": link}
+	for q: Dictionary in sim.pipes.values():
+		if Geo.distance_to_line(p, q.pts) < 1.8:
+			return {"kind": "pipe", "id": q.id}
+	for l: Dictionary in sim.rail.lines.values():
+		if l.path.size() > 1 and Geo.distance_to_line(p, Way.cut(l.path, float(l.s) - RailNet.length_of(l), float(l.s))) < 2.2:
+			return {"kind": "train", "id": l.id}
+	var t := sim.rail.track_at(p, 2.2)
+	if t:
+		return {"kind": "track", "id": t}
 	for r: Dictionary in sim.roads.values():
 		if Geo.distance_to_line(p, r.pts) < Geo.ROAD_W:
 			return {"kind": "road", "id": r.id}
@@ -584,6 +781,10 @@ func _preview_demolish(sk: Sketch, p: Vector2) -> void:
 			var n := sim.transport.rigs_of(r.id).size()
 			hint.emit("Remove the connection %s to %s\nand sell its vehicles, %s back" % [sim.buildings[r.a].def.name, sim.buildings[r.b].def.name,
 				Defs.money(n * Fleet.TYPES[r.type].cost * Fleet.SELL)], true)
+		"pipe":
+			var q: Dictionary = sim.pipes[_plan.id]
+			sk.line(q.pts, 1.4, Color(BAD_COL, 0.9), 0.4)
+			hint.emit("Remove the heating pipe to the %s, %s back" % [sim.buildings[q.b].def.name, Defs.money(sim.pipe_cost(q.pts) * 0.5)], true)
 		"pylon":
 			sk.ring(sim.pylons[_plan.id].pos, 2.0, 0.6, Color(BAD_COL, 0.9))
 			for c: Dictionary in sim.cables.values():
@@ -593,9 +794,17 @@ func _preview_demolish(sk: Sketch, p: Vector2) -> void:
 		"cable":
 			sk.line(sim.cable_ends(sim.cables[_plan.id]), 0.6, Color(BAD_COL, 0.9))
 			hint.emit("Remove power line", true)
+		"track":
+			var pts: PackedVector2Array = sim.rail.tracks[_plan.id].pts
+			sk.line(pts, 4.2, BAD_COL)
+			hint.emit("Take up this track, %s back" % Defs.money(Geo.length(pts) * RailNet.COST * 0.5), true)
+		"train":
+			var l: Dictionary = sim.rail.lines[_plan.id]
+			sk.line(Way.cut(l.path, float(l.s) - RailNet.length_of(l), float(l.s)), 4.0, BAD_COL)
+			hint.emit("Sell this train, %s back" % Defs.money((RailNet.LOCO + RailNet.WAGON * RailNet.WAGONS) * 0.5), true)
 		"road":
 			sk.line(sim.roads[_plan.id].pts, Geo.ROAD_W * 2.0, BAD_COL)
-			hint.emit("Remove this piece of road", true)
+			hint.emit("Remove this piece of road, %s back" % Defs.money(sim.road_worth(sim.roads[_plan.id])), true)
 		_:
 			hint.emit("", true)
 
@@ -606,12 +815,18 @@ func _demolish() -> void:
 			sim.demolish(_plan.id)
 		"link":
 			sim.transport.remove(_plan.id)
+		"pipe":
+			sim.remove_pipe(_plan.id)
 		"pylon":
 			sim.remove_pylon(_plan.id)
 		"cable":
 			sim.remove_cable(_plan.id)
 		"road":
 			sim.remove_road(_plan.id)
+		"track":
+			sim.rail.remove(_plan.id)
+		"train":
+			sim.rail.remove_line(_plan.id)
 		"hq":
 			_fail()
 			return
@@ -654,8 +869,12 @@ func _press() -> void:
 			_press_link()
 		"cable":
 			_press_cable()
+		"pipe":
+			_press_pipe()
 		"road":
 			road.press()
+		"rail":
+			rail.press()
 		"zone":
 			if _via.size() > 2 and _last.distance_to(_via[0]) < 5.0:
 				_close_zone()
